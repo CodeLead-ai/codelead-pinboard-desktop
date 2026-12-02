@@ -503,6 +503,13 @@ body.pd {
   font-size: 14px;
 }
 
+.pd .field-input:disabled {
+  border-style: dashed;
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: default;
+}
+
 .pd-folder {
   display: flex;
   align-items: center;

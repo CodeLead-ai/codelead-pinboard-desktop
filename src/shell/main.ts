@@ -659,7 +659,7 @@ function flowView(flow: Flow): Node {
       break;
     }
   }
-  return h("div", { class: "pd-page", id: "flow" }, h("div", { class: "pd-sheet" }, stepsView(flow.step, existing), ...body, h("div", { class: "pd-foot" }, back, cancel, h("span", { class: "pd-grow" }), next)));
+  return h("div", { class: "pd-page", id: "flow" }, h("div", { class: "pd-sheet" }, existing ? null : stepsView(flow.step, existing), ...body, h("div", { class: "pd-foot" }, back, cancel, h("span", { class: "pd-grow" }), next)));
 }
 
 async function flowTo(flow: Flow, step: Flow["step"]): Promise<void> {
