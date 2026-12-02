@@ -8,3 +8,5 @@ out/
 npm-debug.log*
 *.tmp
 # The icon files made by `npm run icons` (assets/icon.png, .icns, .ico and the candidates' previews) are kept in git on purpose.
+# The lead's screens and notes from the end-to-end harness (PINBOARD_DESKTOP_SCREENS=review npm test): looked at, never committed.
+review/

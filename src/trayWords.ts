@@ -44,7 +44,7 @@ function limited(text: string): string {
 export function trayWords(state: TrayState): TrayWords {
   switch (state.kind) {
     case "none":
-      return { title: "", tooltip: "Pinboard: no board is open", lines: ["No board is open", "Open a board folder to see what waits on you"] };
+      return { title: "", tooltip: "Pinboard: no board is open", lines: ["No board is open", "Open a workspace to see what waits on you"] };
     case "reading":
       return { title: "", tooltip: limited(`Pinboard · ${state.name}: reading the board`), lines: ["Reading the board…", ""] };
     case "problem":

@@ -2,9 +2,10 @@ import path from "node:path";
 import { readJsonFile, writeJsonFile } from "./jsonFile.js";
 
 /**
- * The boards opened before, most recent first, kept in the app's user-data folder
- * (`recent-boards.json`), never in a board's folder: a board's folder is shared through git, and
- * which boards this machine opened is nobody else's business.
+ * The boards opened before, most recent first, as the app kept them before it had workspaces
+ * (`recent-boards.json` in its user-data folder). The app now reads this file once, to make its first
+ * list of workspaces (workspaces.ts), and never writes it; `sameFolder` is the app's one rule for two
+ * folders being the same.
  */
 export interface RecentBoard {
   /** The board folder, absolute. */

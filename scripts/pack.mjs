@@ -4,6 +4,10 @@
 // package's built page, nothing else; Electron itself is the one npm installed for this repository
 // (its download cache). The application's icon is assets/icon.icns (macOS) or assets/icon.ico
 // (Windows), made by `npm run icons` from assets/icon.svg.
+//
+// Beside the app's archive, as resources: the package's page (Resources/page) and the `pinboard`
+// command (Resources/pinboard-cli: build/cli.js, with a package.json that makes it a module), which the
+// launcher runs with the app's own executable as Node (ELECTRON_RUN_AS_NODE=1).
 import { packager } from "@electron/packager";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -14,7 +18,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const electronVersion = createRequire(import.meta.url)("electron/package.json").version;
 
-if (!fs.existsSync(path.join(root, "build", "main.js")) || !fs.existsSync(path.join(root, "build", "page", "index.html"))) {
+if (!["main.js", "cli.js", "preload.cjs", path.join("shell", "index.html"), path.join("page", "index.html")].every((file) => fs.existsSync(path.join(root, "build", file)))) {
   console.error("The app is not built: run `npm run build` here first (npm run pack does it).");
   process.exit(1);
 }
@@ -25,8 +29,15 @@ const iconFile = { darwin: "icon.icns", win32: "icon.ico" }[process.platform];
 const withIcon = iconFile !== undefined && fs.existsSync(path.join(root, "assets", iconFile));
 if (iconFile !== undefined && !withIcon) console.warn(`assets/${iconFile} is missing: the app gets Electron's own icon (run \`npm run icons\`).`);
 
-// What goes into the app's archive: its package.json, the bundled main process and the window's icon. The page goes beside it, as a resource.
-const KEEP = new Set(["", "/package.json", "/build", "/build/main.js", "/build/icon.png"]);
+// What goes into the app's archive: its package.json, the bundled main process, the app's own page and its preload, and the window's icon. The board's page and the command go beside it, as resources.
+const KEEP = new Set(["", "/package.json", "/build", "/build/main.js", "/build/preload.cjs", "/build/icon.png", "/build/shell", ...fs.readdirSync(path.join(root, "build", "shell")).map((name) => `/build/shell/${name}`)]);
+
+// The command, as a module of its own: Resources has no package.json to say so.
+const cliFolder = path.join(root, "build", "pinboard-cli");
+fs.rmSync(cliFolder, { recursive: true, force: true });
+fs.mkdirSync(cliFolder, { recursive: true });
+fs.copyFileSync(path.join(root, "build", "cli.js"), path.join(cliFolder, "cli.js"));
+fs.writeFileSync(path.join(cliFolder, "package.json"), `${JSON.stringify({ name: "pinboard-cli", private: true, type: "module" }, null, 2)}\n`);
 
 const made = await packager({
   dir: root,
@@ -44,7 +55,7 @@ const made = await packager({
   prune: false,
   overwrite: true,
   ignore: (file) => !KEEP.has(file.replace(/\\/g, "/")),
-  extraResource: [path.join(root, "build", "page")]
+  extraResource: [path.join(root, "build", "page"), cliFolder]
 });
 
 function sizeOf(target) {

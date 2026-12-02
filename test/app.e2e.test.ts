@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
@@ -10,17 +10,26 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { boardContext, createCard, createCards, defaultParticipants, initBoard, updateCard, type BoardContext } from "@codelead/pinboard/core";
+import { boardContext, createCard, createCards, initBoard, updateCard, type BoardContext } from "@codelead/pinboard/core";
+import { blockText } from "../src/agentWords.js";
 
 /**
  * The built app (build/main.js, `npm run build`), started by Playwright's Electron support on boards
  * made by the package's core in a temporary folder, with its own user-data folder there too. With
  * PINBOARD_DESKTOP_TEST=1 the app records what it would hand to the system (a browser, the editor, a
- * dialog) instead of doing it, answers its questions as the test says (Cancel unless told), and
+ * dialog, the clipboard, a folder to show) instead of doing it, answers its folder dialog as the test
+ * says, shows paths under a home folder of the test's and puts the `pinboard` command there, and
  * exposes what its tray shows; everything else is the app as it runs.
+ *
+ * The window holds two pages: the app's own (pinboard-app://shell: the list of workspaces, New
+ * workspace, Manage) and the board's (http://127.0.0.1:<port>, the package's page in a view of its
+ * own beside the list).
+ *
+ * PINBOARD_DESKTOP_SCREENS=<folder> also saves pictures of the whole window there (1440 × 900).
  */
 const appFolder = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const electronPath = createRequire(import.meta.url)("electron") as string;
+const SCREENS = process.env.PINBOARD_DESKTOP_SCREENS ? path.resolve(appFolder, process.env.PINBOARD_DESKTOP_SCREENS) : undefined;
 const PEOPLE = [
   { id: "robin", kind: "person" as const, name: "Robin" },
   { id: "claude", kind: "agent" as const, name: "Claude Code" }
@@ -35,11 +44,18 @@ interface TrayShown {
 interface Recorded {
   told: Array<{ message: string; detail: string }>;
   asked: number;
-  questions: Array<{ message: string; detail: string; buttons: [string, string] }>;
   opened: string[];
+  copied: string[];
+  revealed: string[];
 }
+interface StoredWorkspace {
+  dir: string;
+  name: string;
+  projects: Array<{ name: string; folder: string; createdFiles?: string[] }>;
+}
+type Hook = Record<string, (...args: unknown[]) => unknown>;
 
-async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, what: string, timeoutMs = 10_000): Promise<T> {
+async function until<T>(read: () => Promise<T> | T, done: (value: T) => boolean, what: string, timeoutMs = 10_000): Promise<T> {
   const end = Date.now() + timeoutMs;
   let last = await read();
   while (!done(last)) {
@@ -50,14 +66,14 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, wha
   return last;
 }
 
-function makeBoard(base: string, name: string): { root: string; dir: string; ctx: BoardContext } {
+function makeBoard(base: string, name: string, boardName = `${name}-workspace`): { root: string; dir: string; ctx: BoardContext } {
   const root = path.join(base, name);
   fs.mkdirSync(path.join(root, ".git"), { recursive: true });
   fs.mkdirSync(path.join(root, "docs"), { recursive: true });
   fs.writeFileSync(path.join(root, "docs", "plan.md"), "# The plan\n\nTwo options.\n");
   const dir = path.join(root, "docs", "codelead", "board");
   const ctx = boardContext({ dir, root });
-  initBoard(ctx, { name: `${name}-workspace`, participants: PEOPLE });
+  initBoard(ctx, { name: boardName, participants: PEOPLE });
   return { root, dir, ctx };
 }
 
@@ -78,20 +94,122 @@ function answers(host: string, port: number): Promise<boolean> {
   });
 }
 
-describe("the desktop app", () => {
+/** Every file under a folder with its size and time, to tell that nothing in it changed. */
+function snapshot(folder: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else {
+        const stat = fs.statSync(full);
+        out.push(`${path.relative(folder, full)} ${stat.size} ${stat.mtimeMs}`);
+      }
+    }
+  };
+  walk(folder);
+  return out.sort();
+}
+
+function environment(userData: string, home: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") env[key] = value;
+  env.PINBOARD_DESKTOP_TEST = "1";
+  env.PINBOARD_DESKTOP_USER_DATA = userData;
+  env.PINBOARD_DESKTOP_HOME = home;
+  env.PINBOARD_DESKTOP_USER_NAME = "robin";
+  env.PINBOARD_DESKTOP_PATH = "/usr/bin:/bin";
+  return env;
+}
+
+/** The app as a test drives it: its two pages, and the main process's test hook. */
+class Driven {
+  public constructor(public readonly app: ElectronApplication) {}
+
+  public hook<T>(name: string, ...args: unknown[]): Promise<T> {
+    return this.app.evaluate((_electron, [method, rest]) => (globalThis as unknown as { __pinboardDesktop: Hook }).__pinboardDesktop[method as string]!(...(rest as unknown[])), [name, args] as const) as Promise<T>;
+  }
+
+  public tray(): Promise<TrayShown> {
+    return this.hook<TrayShown>("tray");
+  }
+  public recorded(): Promise<Recorded> {
+    return this.hook<Recorded>("recorded");
+  }
+  public shownBoard(): Promise<{ dir: string; url: string; name: string } | null> {
+    return this.hook("board");
+  }
+  public workspaces(): Promise<StoredWorkspace[]> {
+    return this.hook("workspaces");
+  }
+  public boardVisible(): Promise<boolean> {
+    return this.hook<{ visible: boolean } | null>("boardShown").then((shown) => shown?.visible === true);
+  }
+
+  /** The app's own page (the list, the steps). */
+  public async shell(): Promise<Page> {
+    return until(
+      () => this.app.windows().find((page) => page.url().startsWith("pinboard-app://shell/")),
+      (page) => page !== undefined,
+      "the app's own page"
+    ) as Promise<Page>;
+  }
+
+  /** The board's page, once a board is open. */
+  public async board(): Promise<Page> {
+    return until(
+      () => this.app.windows().find((page) => page.url().startsWith("http://127.0.0.1:")),
+      (page) => page !== undefined,
+      "the board's page"
+    ) as Promise<Page>;
+  }
+
+  /** The board view's web contents, as the main process sees it. */
+  public boardContents<T>(read: string): Promise<T> {
+    return this.app.evaluate(({ webContents }, body) => {
+      const contents = webContents.getAllWebContents().find((entry) => entry.getURL().startsWith("http://127.0.0.1:"));
+      return new Function("contents", body)(contents) as unknown;
+    }, read) as Promise<T>;
+  }
+
+  /** A picture of the whole window (the app's page, with the board's view drawn where it is), when PINBOARD_DESKTOP_SCREENS asks for them. */
+  public async picture(name: string): Promise<void> {
+    if (!SCREENS) return;
+    fs.mkdirSync(SCREENS, { recursive: true });
+    const shell = await this.shell();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const png = await this.hook<string | null>("capture");
+    const shown = await this.hook<{ visible: boolean; bounds: { x: number; y: number; width: number; height: number } } | null>("boardShown");
+    if (png && shown?.visible) {
+      await shell.evaluate(
+        ({ data, bounds }) =>
+          new Promise<void>((resolve) => {
+            const image = document.createElement("img");
+            image.id = "test-board-picture";
+            Object.assign(image.style, { position: "fixed", left: `${bounds.x}px`, top: `${bounds.y}px`, width: `${bounds.width}px`, height: `${bounds.height}px`, zIndex: "99999" });
+            image.onload = () => resolve();
+            image.src = `data:image/png;base64,${data}`;
+            document.body.appendChild(image);
+          }),
+        { data: png, bounds: shown.bounds }
+      );
+    }
+    await shell.screenshot({ path: path.join(SCREENS, `${name}.png`), scale: "css" });
+    await shell.evaluate(() => document.getElementById("test-board-picture")?.remove());
+  }
+}
+
+describe("the desktop app on a board", () => {
   let base = "";
   let userData = "";
+  let home = "";
   let first: ReturnType<typeof makeBoard>;
   let second: ReturnType<typeof makeBoard>;
+  let driven: Driven;
   let app: ElectronApplication;
   let page: Page;
   let boardUrl = "";
-  const env: Record<string, string> = {};
-
-  const tray = (): Promise<TrayShown> => app.evaluate(() => (globalThis as unknown as { __pinboardDesktop: { tray(): TrayShown } }).__pinboardDesktop.tray());
-  const recorded = (): Promise<Recorded> => app.evaluate(() => (globalThis as unknown as { __pinboardDesktop: { recorded(): Recorded } }).__pinboardDesktop.recorded());
-  const shownBoard = (): Promise<{ dir: string; url: string; name: string } | null> =>
-    app.evaluate(() => (globalThis as unknown as { __pinboardDesktop: { board(): { dir: string; url: string; name: string } | null } }).__pinboardDesktop.board());
+  let env: Record<string, string> = {};
 
   /** Starts the app a second time, as a person would, and waits for that second process to end. */
   const startAgain = (folder: string): Promise<number | null> =>
@@ -111,6 +229,8 @@ describe("the desktop app", () => {
     if (!fs.existsSync(path.join(appFolder, "build", "main.js"))) throw new Error("The app is not built: run `npm run build` (npm test does it).");
     base = await mkdtemp(path.join(os.tmpdir(), "pinboard-desktop-e2e-"));
     userData = path.join(base, "user-data");
+    home = path.join(base, "home");
+    fs.mkdirSync(home, { recursive: true });
     first = makeBoard(base, "first");
     second = makeBoard(base, "second");
     createCards(first.ctx, "robin", [{ type: "decision", title: "Pick the cache strategy", column: "pinned", fields: { ask: "A cache in memory or none? I recommend memory." } }], { tagCreator: false });
@@ -122,13 +242,14 @@ describe("the desktop app", () => {
     );
     createCards(first.ctx, "robin", [{ type: "decision", title: "Name the app", fields: { decided: "Pinboard" } }], { tagCreator: false });
     createCards(second.ctx, "robin", [{ type: "note", title: "The second board's card" }], { tagCreator: false });
+    // The app's list before workspaces: the second board, opened once. It becomes a workspace at the first start.
+    fs.mkdirSync(userData, { recursive: true });
+    fs.writeFileSync(path.join(userData, "recent-boards.json"), `${JSON.stringify({ schema: "pinboard.desktop.recent/1", boards: [{ dir: second.dir, name: "second-workspace", opened: "2026-11-30T10:00:00Z" }] })}\n`);
 
-    for (const [key, value] of Object.entries(process.env)) if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") env[key] = value;
-    env.PINBOARD_DESKTOP_TEST = "1";
-    env.PINBOARD_DESKTOP_USER_DATA = userData;
-
+    env = environment(userData, home);
     app = await _electron.launch({ executablePath: electronPath, args: [appFolder, first.dir], env, timeout: 30_000 });
-    page = await app.firstWindow();
+    driven = new Driven(app);
+    page = await driven.board();
     await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 15_000 });
     boardUrl = page.url();
   }, 60_000);
@@ -138,13 +259,18 @@ describe("the desktop app", () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  it("shows the board's page from its own server on 127.0.0.1", async () => {
+  it("shows the board's page from its own server on 127.0.0.1, beside the list of workspaces", async () => {
     await page.locator(".tile-title", { hasText: "Pick the cache strategy" }).waitFor({ timeout: 10_000 });
     await page.locator(".tile-title", { hasText: "Write the cache layer" }).waitFor();
     expect(new URL(boardUrl).hostname).toBe("127.0.0.1");
     // The page's own title (the board's name, and the count of what is new when there is any) is the window's.
     expect(await page.title()).toBe("Pinboard · first-workspace");
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => window.getTitle()))).toEqual(["Pinboard · first-workspace"]);
+    const shell = await driven.shell();
+    await shell.locator(".pd-row[aria-current='true'] .pd-row-name", { hasText: "first-workspace" }).waitFor();
+    // The board beside the list: the list is 260 px wide.
+    const shown = await driven.hook<{ visible: boolean; bounds: { x: number } }>("boardShown");
+    expect(shown).toMatchObject({ visible: true, bounds: { x: 260 } });
   });
 
   it("listens on this machine only", async () => {
@@ -157,61 +283,64 @@ describe("the desktop app", () => {
   });
 
   it("shows the two counts in the tray, the same as the page shows", async () => {
-    const shown = await until(tray, (words) => words.lines[0] !== "Reading the board…", "the first counts");
+    const shown = await until(() => driven.tray(), (words) => words.lines[0] !== "Reading the board…", "the first counts");
     expect(shown.title).toBe("1 to decide");
     expect(shown.lines).toEqual(["No card is addressed to you", "1 decision waits on you"]);
     expect(shown.tooltip).toBe("Pinboard · first-workspace: 1 to decide");
-    expect(shown.menu).toEqual([
-      "first-workspace",
-      "No card is addressed to you",
-      "1 decision waits on you",
-      "",
-      "Show the board",
-      "Open a board folder…",
-      "Recent boards",
-      "",
-      "Quit"
-    ]);
+    expect(shown.menu).toEqual(["first-workspace", "No card is addressed to you", "1 decision waits on you", "", "Show the board", "New workspace…", "Workspaces", "", "Quit"]);
     expect(await page.getByTestId("tile-mention").count()).toBe(0);
   });
 
-  it("counts a card addressed to the person as soon as the core writes it, as the page's @you does", async () => {
+  it("counts a card addressed to the person as soon as the core writes it, as the page's @you does, in the tray and in the list", async () => {
     createCard(first.ctx, "claude", { type: "question", title: "Which TTL?", description: "@robin which TTL should the cache use?" });
-    const shown = await until(tray, (words) => words.title === "1 for you · 1 to decide", "the addressed card in the tray");
+    const shown = await until(() => driven.tray(), (words) => words.title === "1 for you · 1 to decide", "the addressed card in the tray");
     expect(shown.lines).toEqual(["1 card is addressed to you", "1 decision waits on you"]);
     await page.locator(".tile[data-card='4'] [data-testid='tile-mention']").waitFor({ timeout: 10_000 });
     expect(await page.getByTestId("tile-mention").count()).toBe(1);
+    const shell = await driven.shell();
+    await shell.locator(".pd-row[data-workspace='first-workspace'] .pd-count-you", { hasText: "1 for you" }).waitFor({ timeout: 10_000 });
+    await shell.locator(".pd-row[data-workspace='first-workspace'] .pd-count-decide", { hasText: "1 to decide" }).waitFor();
   });
 
   it("drops a decision from the count once it is decided, as the page does", async () => {
     updateCard(first.ctx, 1, { as: "robin", changes: { fields: { decided: "A cache in memory" } } });
-    const shown = await until(tray, (words) => words.title === "1 for you", "the decision taken");
+    const shown = await until(() => driven.tray(), (words) => words.title === "1 for you", "the decision taken");
     expect(shown.lines).toEqual(["1 card is addressed to you", "No decision waits on you"]);
     await page.locator(".tile[data-card='1'] [data-testid='tile-decided']").waitFor({ timeout: 10_000 });
   });
 
-  it("runs the page as a plain browser page: no Node, a sandboxed renderer, no preload", async () => {
+  it("runs the board's page as a plain browser page (no Node, sandboxed, no preload), and the app's page with one bridge and no Node", async () => {
     expect(await page.evaluate(() => [typeof (globalThis as Record<string, unknown>).require, typeof (globalThis as Record<string, unknown>).process, typeof (globalThis as Record<string, unknown>).module])).toEqual([
       "undefined",
       "undefined",
       "undefined"
     ]);
-    const preferences = await app.evaluate(() => (globalThis as unknown as { __pinboardDesktop: { preferences(): Record<string, unknown> } }).__pinboardDesktop.preferences());
+    expect(await page.evaluate(() => typeof (globalThis as Record<string, unknown>).pinboard)).toBe("undefined");
+    const preferences = await driven.hook<Record<string, unknown>>("preferences");
     expect(preferences).toMatchObject({ contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true });
     expect(preferences.preload).toBeUndefined();
-    const sandboxed = await app.evaluate(({ app: electronApp, BrowserWindow }) => {
-      const pid = BrowserWindow.getAllWindows()[0]!.webContents.getOSProcessId();
+    const sandboxed = await app.evaluate(({ app: electronApp, webContents }) => {
+      const pid = webContents
+        .getAllWebContents()
+        .find((entry) => entry.getURL().startsWith("http://127.0.0.1:"))!
+        .getOSProcessId();
       return electronApp.getAppMetrics().find((metric) => metric.pid === pid)?.sandboxed;
     });
     if (process.platform !== "linux") expect(sandboxed).toBe(true);
     expect(await page.evaluate(() => Notification.requestPermission())).toBe("denied");
+    const shell = await driven.shell();
+    expect(await shell.evaluate(() => [typeof (globalThis as Record<string, unknown>).require, typeof (globalThis as Record<string, unknown>).process, Object.keys((globalThis as unknown as { pinboard?: Record<string, unknown> }).pinboard ?? {}).sort()])).toEqual([
+      "undefined",
+      "undefined",
+      ["call", "onRequest", "onState"]
+    ]);
   });
 
-  /** Where the window is, as the app's main process reads it (Playwright's own page keeps waiting for a navigation the app refused). */
-  const windowAt = (): Promise<{ url: string; loading: boolean; windows: number }> =>
-    app.evaluate(({ BrowserWindow }) => {
-      const all = BrowserWindow.getAllWindows();
-      return { url: all[0]!.webContents.getURL(), loading: all[0]!.webContents.isLoading(), windows: all.length };
+  /** Where the board's view is, as the app's main process reads it (Playwright's own page keeps waiting for a navigation the app refused). */
+  const boardAt = (): Promise<{ url: string; loading: boolean; windows: number }> =>
+    app.evaluate(({ BrowserWindow, webContents }) => {
+      const contents = webContents.getAllWebContents().find((entry) => entry.getURL().startsWith("http://127.0.0.1:"))!;
+      return { url: contents.getURL(), loading: contents.isLoading(), windows: BrowserWindow.getAllWindows().length };
     });
 
   it("hands a click on an external link to the system, and the window stays on the board", async () => {
@@ -219,8 +348,8 @@ describe("the desktop app", () => {
     const link = page.getByTestId("panel-description").getByRole("link", { name: "the guide" });
     await link.waitFor();
     await link.click();
-    await until(recorded, (seen) => seen.opened.includes("https://example.invalid/guide"), "the link handed to the system");
-    const at = await windowAt();
+    await until(() => driven.recorded(), (seen) => seen.opened.includes("https://example.invalid/guide"), "the link handed to the system");
+    const at = await boardAt();
     expect(new URL(at.url).origin).toBe(new URL(boardUrl).origin);
     expect(at.windows).toBe(1);
   });
@@ -231,33 +360,33 @@ describe("the desktop app", () => {
     const href = (await attachment.getAttribute("href")) ?? "";
     expect(href).toMatch(/^vscode:\/\/file\/.+\/docs\/plan\.md:3$/);
     await attachment.click({ noWaitAfter: true });
-    await until(recorded, (seen) => seen.opened.includes(href), "the editor link handed to the system");
-    expect(new URL((await windowAt()).url).origin).toBe(new URL(boardUrl).origin);
+    await until(() => driven.recorded(), (seen) => seen.opened.includes(href), "the editor link handed to the system");
+    expect(new URL((await boardAt()).url).origin).toBe(new URL(boardUrl).origin);
   });
 
-  it("refuses to take the window anywhere else: a web address goes to the system, another scheme nowhere", async () => {
+  it("refuses to take the board's view anywhere else: a web address goes to the system, another scheme nowhere", async () => {
     const assign = (target: string): Promise<void> =>
       page.evaluate((address) => {
         window.location.href = address;
       }, target);
     await assign("https://example.invalid/away");
-    await until(recorded, (seen) => seen.opened.includes("https://example.invalid/away"), "the navigation handed to the system");
-    const before = (await recorded()).opened.length;
+    await until(() => driven.recorded(), (seen) => seen.opened.includes("https://example.invalid/away"), "the navigation handed to the system");
+    const before = (await driven.recorded()).opened.length;
     await assign("vscode://some.extension/run?command=x");
     await assign("file:///etc/hosts");
     await assign("javascript:void(0)");
     await new Promise((resolve) => setTimeout(resolve, 600));
-    expect((await recorded()).opened.length).toBe(before);
-    const at = await windowAt();
+    expect((await driven.recorded()).opened.length).toBe(before);
+    const at = await boardAt();
     expect(new URL(at.url).origin).toBe(new URL(boardUrl).origin);
     expect(at.loading).toBe(false);
     expect(await page.evaluate(() => document.querySelectorAll(".tile").length)).toBeGreaterThan(0);
     // A fresh load of the board, so that Playwright stops waiting for the navigations the app refused.
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.reload());
+    await driven.boardContents("contents.reload()");
     await page.locator(".tile-title", { hasText: "Pick the cache strategy" }).waitFor({ timeout: 10_000 });
   });
 
-  it("lets no request of its session leave for anywhere but the board's own server", async () => {
+  it("lets no request of the board's session leave for anywhere but the board's own server", async () => {
     let hits = 0;
     const other = http.createServer((_req, res) => {
       hits += 1;
@@ -278,6 +407,17 @@ describe("the desktop app", () => {
       const own = await app.evaluate(async ({ session }, url) => (await session.defaultSession.fetch(url)).status, new URL("api/board", boardUrl).toString());
       expect(own).toBe(200);
       expect(hits).toBe(0);
+      // The app's own page has a session of its own, which lets nothing out on the network either.
+      const fromShell = await app.evaluate(async ({ session }, url) => {
+        try {
+          await session.fromPartition("pinboard-shell").fetch(url);
+          return "fetched";
+        } catch {
+          return "refused";
+        }
+      }, otherUrl);
+      expect(fromShell).toBe("refused");
+      expect(hits).toBe(0);
     } finally {
       await new Promise((resolve) => other.close(resolve));
     }
@@ -285,53 +425,60 @@ describe("the desktop app", () => {
 
   it("is one app per user: a second start opens its folder in the first window, and ends", async () => {
     expect(await startAgain(second.dir)).toBe(0);
-    const shown = await until(shownBoard, (current) => current?.name === "second-workspace", "the second board in the first app");
+    const shown = await until(() => driven.shownBoard(), (current) => current?.name === "second-workspace", "the second board in the first app");
     expect(shown?.dir).toBe(second.dir);
     await page.waitForURL((url) => url.toString() === shown?.url, { timeout: 10_000 });
     await page.locator(".tile-title", { hasText: "The second board's card" }).waitFor({ timeout: 10_000 });
-    expect(app.windows()).toHaveLength(1);
-    const words = await until(tray, (current) => current.lines[0] === "No card is addressed to you" && current.menu[0] === "second-workspace", "the second board's counts");
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+    const words = await until(() => driven.tray(), (current) => current.lines[0] === "No card is addressed to you" && current.menu[0] === "second-workspace", "the second board's counts");
     expect(words.title).toBe("");
   });
 
-  it("offers to create a board in a folder that has none, and on Cancel writes nothing and keeps the board it shows", async () => {
-    const plain = path.join(base, "plain-folder");
-    fs.mkdirSync(plain);
+  it("opens New workspace with the folder filled in for a folder that has no board, and on Cancel writes nothing and keeps the board it shows", async () => {
+    const plain = path.join(home, "projects", "plain-folder");
+    fs.mkdirSync(plain, { recursive: true });
     expect(await startAgain(plain)).toBe(0);
-    const seen = await until(recorded, (current) => current.questions.length > 0, "the offer");
-    expect(seen.questions).toHaveLength(1);
-    const offer = seen.questions[0]!;
-    expect(offer.message).toBe("Create a board in this folder?");
-    expect(offer.buttons).toEqual(["Create the Board", "Cancel"]);
-    expect(offer.detail).toContain(`There is no board in ${plain} yet.`);
-    for (const words of ["docs/codelead/board, inside the folder you chose", "board.json", "AGENTS.md", "events.jsonl", "items", "plain-folder-workspace"]) expect(offer.detail).toContain(words);
+    const shell = await driven.shell();
+    await shell.locator("#folder-shown", { hasText: "~/projects/plain-folder" }).waitFor({ timeout: 10_000 });
+    expect(await shell.locator("#workspace-name").inputValue()).toBe("plain-folder");
+    expect(await shell.locator("#project-name").inputValue()).toBe("plain-folder");
+    expect(await driven.boardVisible()).toBe(false);
+    await shell.locator("#flow-cancel").click();
+    await until(() => driven.boardVisible(), (visible) => visible, "the board shown again");
     expect(fs.readdirSync(plain)).toEqual([]);
-    expect(seen.told).toEqual([]);
-    expect((await shownBoard())?.name).toBe("second-workspace");
+    expect((await driven.recorded()).told).toEqual([]);
+    expect((await driven.shownBoard())?.name).toBe("second-workspace");
   });
 
   it("refuses what is not a folder, in words, and keeps the board it shows", async () => {
     const file = path.join(base, "notes.txt");
     fs.writeFileSync(file, "notes\n");
     expect(await startAgain(file)).toBe(0);
-    const seen = await until(recorded, (current) => current.told.length > 0, "the refusal");
+    const seen = await until(() => driven.recorded(), (current) => current.told.length > 0, "the refusal");
     expect(seen.told[0]!.message).toBe("That folder is not a board");
     expect(seen.told[0]!.detail).toContain(`There is no folder at ${file}.`);
     expect(seen.told[0]!.detail).toContain("A board folder holds board.json");
-    expect(seen.questions).toHaveLength(1);
-    expect((await shownBoard())?.name).toBe("second-workspace");
+    expect((await driven.shownBoard())?.name).toBe("second-workspace");
   });
 
-  it("keeps the boards opened before in its own user-data folder, never in a board's", async () => {
-    const recent = JSON.parse(fs.readFileSync(path.join(userData, "recent-boards.json"), "utf8")) as { boards: Array<{ dir: string; name: string }> };
-    expect(recent.boards.map((entry) => entry.name)).toEqual(["second-workspace", "first-workspace"]);
+  it("keeps its workspaces in its own user-data folder, made once from the old recent boards, never in a board's", async () => {
+    const stored = JSON.parse(fs.readFileSync(path.join(userData, "workspaces.json"), "utf8")) as { migratedFrom?: string; workspaces: StoredWorkspace[] };
+    expect(stored.migratedFrom).toBe("recent-boards.json");
+    // The second board came from the old list; the first was given on the command line and added on top.
+    expect(stored.workspaces.map((entry) => entry.name)).toEqual(["first-workspace", "second-workspace"]);
+    expect(stored.workspaces.map((entry) => entry.projects)).toEqual([[{ name: "first", folder: first.root }], [{ name: "second", folder: second.root }]]);
+    // The old file is left as it was.
+    expect(JSON.parse(fs.readFileSync(path.join(userData, "recent-boards.json"), "utf8")).boards).toHaveLength(1);
     for (const board of [first, second]) {
       expect(fs.readdirSync(board.dir).sort()).toEqual([".gitignore", "AGENTS.md", "board.json", "cursors", "events.jsonl", "items"]);
     }
+    const menu = await driven.hook<Array<{ label: string; items: string[] }>>("applicationMenu");
+    const file = menu.find((entry) => entry.label === "File")!;
+    expect(file.items.slice(0, 3)).toEqual(["New Workspace…", "Add an Existing Folder…", "Open Recent"]);
   });
 
   it("keeps the board open when the window is closed, and shows it again", async () => {
-    const port = Number(new URL((await shownBoard())!.url).port);
+    const port = Number(new URL((await driven.shownBoard())!.url).port);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
     const hidden = await until(
       () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => window.isVisible())),
@@ -340,7 +487,7 @@ describe("the desktop app", () => {
     );
     expect(hidden).toEqual([false]);
     expect(await answers("127.0.0.1", port)).toBe(true);
-    expect((await tray()).menu[0]).toBe("second-workspace");
+    expect((await driven.tray()).menu[0]).toBe("second-workspace");
     // What a click on the dock (macOS) does; the tray's "Show the board" calls the same.
     await app.evaluate(({ app: electronApp }) => {
       electronApp.emit("activate");
@@ -352,38 +499,332 @@ describe("the desktop app", () => {
     );
   });
 
-  it("creates the board when the person says Create the Board, and opens it", async () => {
-    await app.evaluate(() => (globalThis as unknown as { __pinboardDesktop: { answer(yes: boolean): void } }).__pinboardDesktop.answer(true));
-    const fresh = path.join(base, "new-project");
-    fs.mkdirSync(fresh);
-    expect(await startAgain(fresh)).toBe(0);
-    const dir = path.join(fresh, "docs", "codelead", "board");
-    const shown = await until(shownBoard, (current) => current?.name === "new-project-workspace", "the new board in the window");
-    expect(shown?.dir).toBe(dir);
-    expect((await recorded()).questions).toHaveLength(2);
-    expect(fs.readdirSync(fresh)).toEqual(["docs"]);
-    expect(fs.readdirSync(dir).sort()).toEqual([".gitignore", "AGENTS.md", "board.json", "cursors", "events.jsonl", "items"]);
-    const config = JSON.parse(fs.readFileSync(path.join(dir, "board.json"), "utf8")) as { name: string; participants: unknown[] };
-    expect(config.name).toBe("new-project-workspace");
-    // This computer's user as the person and the package's default agent, as `pinboard init` takes them.
-    expect(config.participants).toEqual(defaultParticipants());
-    await page.waitForURL((url) => url.toString() === shown?.url, { timeout: 10_000 });
-    await until(() => page.title(), (title) => title === "Pinboard · new-project-workspace", "the new board's page");
-    await until(tray, (current) => current.menu[0] === "new-project-workspace" && current.lines[0] === "No card is addressed to you", "the new board's counts");
-  });
-
   it("gives the window and the Dock the app's icon (build/icon.png, 512 pixels)", async () => {
-    const size = await app.evaluate(() => (globalThis as unknown as { __pinboardDesktop: { appIcon(): { width: number; height: number } | null } }).__pinboardDesktop.appIcon());
-    expect(size).toEqual({ width: 512, height: 512 });
+    expect(await driven.hook("appIcon")).toEqual({ width: 512, height: 512 });
   });
 
   it("stops the board's server when it quits", async () => {
-    const port = Number(new URL((await shownBoard())!.url).port);
+    const port = Number(new URL((await driven.shownBoard())!.url).port);
     expect(await answers("127.0.0.1", port)).toBe(true);
     await app.close();
     expect(await answers("127.0.0.1", port)).toBe(false);
     const state = JSON.parse(fs.readFileSync(path.join(userData, "app-state.json"), "utf8")) as { port: number; window: { bounds: { width: number } } };
     expect(state.port).toBe(port);
     expect(state.window.bounds.width).toBeGreaterThan(0);
+  });
+});
+
+describe("workspaces, their projects and their agents", () => {
+  let base = "";
+  let userData = "";
+  let home = "";
+  let projects = "";
+  let app: ElectronApplication;
+  let driven: Driven;
+  let shell: Page;
+  let myApp = "";
+  let website: ReturnType<typeof makeBoard>;
+  let websiteApi = "";
+
+  const launcher = (): string => path.join(home, ".local", "bin", "pinboard");
+  const runPinboard = (cwd: string, args: string[]): { status: number | null; stdout: string; stderr: string } => {
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const result = spawnSync(launcher(), args, { cwd, env, encoding: "utf8", timeout: 20_000 });
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  };
+  const answerFolder = (folder: string | null): Promise<void> => driven.hook("answerFolder", folder);
+  const store = async (name: string): Promise<StoredWorkspace> => (await driven.workspaces()).find((entry) => entry.name === name)!;
+
+  beforeAll(async () => {
+    base = await mkdtemp(path.join(os.tmpdir(), "pinboard-desktop-workspaces-"));
+    userData = path.join(base, "user-data");
+    home = path.join(base, "home");
+    projects = path.join(home, "projects");
+    fs.mkdirSync(projects, { recursive: true });
+    app = await _electron.launch({ executablePath: electronPath, args: [appFolder], env: environment(userData, home), timeout: 30_000 });
+    driven = new Driven(app);
+    shell = await driven.shell();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
+  }, 60_000);
+
+  afterAll(async () => {
+    await app?.close().catch(() => undefined);
+    await rm(base, { recursive: true, force: true });
+  });
+
+  it("starts with an empty list and says what a workspace is, with New workspace and Add an existing folder", async () => {
+    await shell.locator(".pd-title", { hasText: "Start with a workspace" }).waitFor({ timeout: 10_000 });
+    await shell.locator(".pd-side-empty", { hasText: "None yet." }).waitFor();
+    expect(await shell.locator("#new-workspace").textContent()).toBe("New workspace");
+    expect(await shell.locator("#empty-existing").textContent()).toBe("Add an existing folder");
+    expect(await driven.boardVisible()).toBe(false);
+    expect(await driven.workspaces()).toEqual([]);
+    await driven.picture("01-empty");
+  });
+
+  it("makes a workspace in an empty folder with two agents: the board, the participants, each agent's note, the pinboard command, and the first messages", async () => {
+    myApp = path.join(projects, "my-app");
+    fs.mkdirSync(myApp);
+    await answerFolder(myApp);
+    await shell.locator("#empty-new").click();
+    await shell.locator(".pd-title", { hasText: "New workspace" }).waitFor();
+    await driven.picture("02-new-step-1-empty");
+    await shell.locator("#choose-folder").click();
+    await shell.locator("#folder-shown", { hasText: "~/projects/my-app" }).waitFor();
+    expect(await shell.locator("#workspace-name").inputValue()).toBe("my-app");
+    expect(await shell.locator("#project-name").inputValue()).toBe("my-app");
+    await driven.picture("03-new-step-1-name-and-folder");
+    await shell.locator("#flow-next").click();
+    await shell.locator(".pd-title", { hasText: "Which agents take part?" }).waitFor();
+    expect(await shell.locator(".pd-choice .pd-choice-name").allTextContents()).toEqual(["Claude Codeclaude", "Codexcodex", "CodeLeadcodelead", "OpenClawopenclaw"]);
+    await shell.locator("#agent-claude").check();
+    await shell.locator("#agent-codex").check();
+    await driven.picture("04-new-step-2-agents");
+    await shell.locator("#flow-next").click();
+    await shell.locator(".pd-title", { hasText: "What will be written" }).waitFor();
+    await shell.locator("[data-preview='board']").waitFor();
+    expect(await shell.locator("[data-preview='board'] .pd-file").textContent()).toBe("~/projects/my-app/docs/codelead/board");
+    expect(await shell.locator("[data-preview='block'][data-agent='claude'] .pd-file").textContent()).toBe("~/projects/my-app/CLAUDE.md");
+    expect(await shell.locator("[data-preview='block'][data-agent='codex'] .pd-file").textContent()).toBe("~/projects/my-app/AGENTS.md");
+    const claudeBlock = blockText({ id: "claude", workspace: "my-app", project: "my-app", holdsBoard: true });
+    expect(await shell.locator("[data-preview='block'][data-agent='claude'] pre").textContent()).toBe(claudeBlock);
+    expect(await shell.locator("[data-preview='launcher']").textContent()).toContain("~/.local/bin/pinboard");
+    expect(fs.readdirSync(myApp)).toEqual([]);
+    await driven.picture("05-new-step-3-what-will-be-written");
+    await shell.locator("#flow-next").click();
+    await shell.locator(".pd-title", { hasText: "Send each agent its first message" }).waitFor({ timeout: 10_000 });
+
+    const dir = path.join(myApp, "docs", "codelead", "board");
+    expect(fs.readdirSync(myApp).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "docs"]);
+    expect(fs.readdirSync(dir).sort()).toEqual([".gitignore", "AGENTS.md", "board.json", "cursors", "events.jsonl", "items"]);
+    const config = JSON.parse(fs.readFileSync(path.join(dir, "board.json"), "utf8")) as { name: string; participants: unknown[] };
+    expect(config.name).toBe("my-app");
+    expect(config.participants).toEqual([
+      { id: "robin", kind: "person", name: "Robin" },
+      { id: "claude", kind: "agent", name: "Claude Code" },
+      { id: "codex", kind: "agent", name: "Codex" }
+    ]);
+    // The board's guide names the command the app installs.
+    expect(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toContain("pinboard check --as <you>");
+    expect(fs.readFileSync(path.join(myApp, "CLAUDE.md"), "utf8")).toBe(`${claudeBlock}\n`);
+    expect(fs.readFileSync(path.join(myApp, "AGENTS.md"), "utf8")).toBe(`${blockText({ id: "codex", workspace: "my-app", project: "my-app", holdsBoard: true })}\n`);
+    expect(claudeBlock).not.toContain(base);
+    expect(fs.readFileSync(launcher(), "utf8")).toContain("# pinboard-desktop-launcher");
+    expect((await store("my-app")).projects).toEqual([{ name: "my-app", folder: myApp, createdFiles: ["CLAUDE.md", "AGENTS.md"] }]);
+
+    expect(await shell.locator(".pd-message").count()).toBe(2);
+    expect(await shell.locator(".pd-message[data-agent='claude'] .pd-message-text").textContent()).toBe("Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`.");
+    await shell.locator("[data-path-advice] .pd-message-text", { hasText: 'export PATH="$HOME/.local/bin:$PATH"' }).waitFor();
+    await shell.locator("#first-copy-0").click();
+    expect((await driven.recorded()).copied).toContain("Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`.");
+    await driven.picture("06-new-step-4-first-messages");
+
+    await shell.locator("#flow-next").click();
+    await until(() => driven.boardVisible(), (visible) => visible, "the new board beside the list");
+    const board = await driven.board();
+    await until(() => board.title(), (title) => title === "Pinboard · my-app", "the new board's page");
+    await shell.locator(".pd-row[aria-current='true'] .pd-row-name", { hasText: "my-app" }).waitFor();
+  });
+
+  it("installs a pinboard command that runs with the app's runtime and finds the board from the project", () => {
+    const help = runPinboard(myApp, ["--help"]);
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("where [options]");
+    const where = runPinboard(path.join(myApp, "docs"), ["where"]);
+    expect(fs.realpathSync(where.stdout.trim())).toBe(fs.realpathSync(path.join(myApp, "docs", "codelead", "board")));
+    const check = runPinboard(myApp, ["check", "--as", "robin"]);
+    expect(check.status).toBe(0);
+    expect(check.stdout).toContain("robin:");
+  });
+
+  it("does not write anything when New workspace is cancelled at what will be written", async () => {
+    const quiet = path.join(projects, "quiet");
+    fs.mkdirSync(quiet);
+    const before = await driven.workspaces();
+    await answerFolder(quiet);
+    await shell.locator("#new-workspace").click();
+    await shell.locator("#choose-folder").click();
+    await shell.locator("#folder-shown", { hasText: "~/projects/quiet" }).waitFor();
+    await shell.locator("#flow-next").click();
+    await shell.locator("#agent-claude").check();
+    await shell.locator("#flow-next").click();
+    await shell.locator("[data-preview='block']").waitFor();
+    await shell.locator("#flow-cancel").click();
+    await until(() => driven.boardVisible(), (visible) => visible, "the board shown again");
+    expect(fs.readdirSync(quiet)).toEqual([]);
+    expect(await driven.workspaces()).toEqual(before);
+    expect(fs.existsSync(path.join(home, ".local", "bin", "pinboard"))).toBe(true);
+  });
+
+  it("adds a folder that already has a board as a workspace as it is, writing nothing in it", async () => {
+    website = makeBoard(projects, "website", "website");
+    createCards(website.ctx, "robin", [{ type: "decision", title: "Pick the hosting", column: "pinned", fields: { ask: "Static hosting or a server? I recommend static." } }], { tagCreator: false });
+    createCards(website.ctx, "claude", [{ type: "question", title: "Which fonts?", description: "@robin which fonts should the pages use?", tags: ["repo:website"] }], { tagCreator: false });
+    createCards(website.ctx, "claude", [{ type: "question", title: "Dark mode first?", description: "@robin should the first release have dark mode?", tags: ["repo:website"] }], { tagCreator: false });
+    createCards(website.ctx, "robin", [{ type: "task", title: "Write the landing page", tags: ["repo:website"] }], { tagCreator: false });
+    const before = snapshot(website.root);
+    await answerFolder(website.root);
+    await shell.locator("#new-workspace").click();
+    await shell.locator("#choose-folder").click();
+    await shell.locator("#existing-board", { hasText: "This folder already has a board, website; it will be added as it is." }).waitFor();
+    await driven.picture("07-add-existing-board");
+    await shell.locator("#flow-next", { hasText: "Add the workspace" }).click();
+    await until(() => driven.shownBoard(), (shown) => shown?.name === "website", "the added workspace open");
+    expect(snapshot(website.root)).toEqual(before);
+    expect((await store("website")).projects).toEqual([{ name: "website", folder: website.root }]);
+    // The workspace that is not open shows what waits there, read without a server: nothing, in my-app.
+    await shell.locator(".pd-row[data-workspace='my-app'] .pd-quiet", { hasText: "Nothing waits" }).waitFor({ timeout: 10_000 });
+    await shell.locator(".pd-row[data-workspace='website'] .pd-count-you", { hasText: "2 for you" }).waitFor({ timeout: 10_000 });
+  });
+
+  it("adds a second project to a workspace: its folder in the app's list, the agents' note in its own files, and the board found from it", async () => {
+    websiteApi = path.join(projects, "website-api");
+    fs.mkdirSync(websiteApi);
+    fs.writeFileSync(path.join(websiteApi, "CLAUDE.md"), "# website-api\n\nRun the tests before every commit.\n");
+    await shell.locator(".pd-row[data-workspace='website'] .pd-row-more").click();
+    await shell.locator("#manage .pd-title", { hasText: "website" }).waitFor();
+    await answerFolder(websiteApi);
+    await shell.locator("#add-project").click();
+    await shell.locator("#project-folder-shown", { hasText: "~/projects/website-api" }).waitFor();
+    expect(await shell.locator("#new-project-name").inputValue()).toBe("website-api");
+    await shell.locator("[data-preview='block'][data-agent='claude']").waitFor();
+    expect(await shell.locator("[data-preview='block'][data-agent='claude'] .pd-tag").textContent()).toBe("added at the end");
+    await driven.picture("08-add-project");
+    await shell.locator("#sub-apply").click();
+    await shell.locator(".pd-message[data-agent='claude'][data-project='website-api']").waitFor();
+    expect(await shell.locator(".pd-message .pd-message-text").first().textContent()).toBe("Run `pinboard where`, read the AGENTS.md in the folder it prints, and check the board as claude: run `pinboard check --as claude`.");
+    const note = blockText({ id: "claude", workspace: "website", project: "website-api", holdsBoard: false });
+    expect(fs.readFileSync(path.join(websiteApi, "CLAUDE.md"), "utf8")).toBe(`# website-api\n\nRun the tests before every commit.\n\n${note}\n`);
+    expect(note).not.toContain(base);
+    expect((await store("website")).projects).toEqual([
+      { name: "website", folder: website.root },
+      { name: "website-api", folder: websiteApi }
+    ]);
+    // Nothing of this computer went into the board's files.
+    expect(fs.readFileSync(path.join(website.dir, "board.json"), "utf8")).not.toContain(base);
+    expect(fs.realpathSync(runPinboard(websiteApi, ["where"]).stdout.trim())).toBe(fs.realpathSync(website.dir));
+    expect(runPinboard(websiteApi, ["list", "--json"]).status).toBe(0);
+    await shell.locator("#sub-cancel").click();
+    await shell.locator("[data-project='website-api'] .pd-project-name").waitFor();
+    await driven.picture("09-manage-workspace");
+  });
+
+  it("removes an agent from a workspace: only its note goes, and its participant when nothing on the board names it", async () => {
+    await shell.locator("#manage-back").click();
+    await shell.locator(".pd-row[data-workspace='my-app'] .pd-row-open").click();
+    await until(() => driven.shownBoard(), (shown) => shown?.name === "my-app", "my-app open");
+    fs.writeFileSync(path.join(myApp, "CLAUDE.md"), `# My notes\n\nKeep the tests green.\n\n${fs.readFileSync(path.join(myApp, "CLAUDE.md"), "utf8")}`);
+    const codexNote = fs.readFileSync(path.join(myApp, "AGENTS.md"), "utf8");
+    await shell.locator(".pd-row[data-workspace='my-app'] .pd-row-more").click();
+    await shell.locator("#remove-agent-claude").click();
+    await shell.locator("[data-preview='block-remove'][data-agent='claude']").waitFor();
+    expect(await shell.locator("[data-preview='block-remove'][data-agent='claude'] p").textContent()).toBe("The note is removed. The rest of the file stays as it is.");
+    expect(await shell.locator("[data-preview='participant-remove'] p").textContent()).toBe("Claude Code (claude) leaves the board.");
+    await driven.picture("10-remove-agent");
+    await shell.locator("#sub-apply").click();
+    await shell.locator("#sub-cancel", { hasText: "Done" }).waitFor();
+    expect(fs.readFileSync(path.join(myApp, "CLAUDE.md"), "utf8")).toBe("# My notes\n\nKeep the tests green.\n");
+    expect(fs.readFileSync(path.join(myApp, "AGENTS.md"), "utf8")).toBe(codexNote);
+    const participants = (JSON.parse(fs.readFileSync(path.join(myApp, "docs", "codelead", "board", "board.json"), "utf8")) as { participants: Array<{ id: string }> }).participants.map((entry) => entry.id);
+    expect(participants).toEqual(["robin", "codex"]);
+    await shell.locator("#sub-cancel").click();
+  });
+
+  it("shows the list of workspaces with a board open, light and dark, and a step in dark", async () => {
+    await shell.locator("#manage-back").click();
+    await shell.locator(".pd-row[data-workspace='website'] .pd-row-open").click();
+    await until(() => driven.shownBoard(), (shown) => shown?.name === "website", "website open");
+    const board = await driven.board();
+    await board.locator(".tile-title", { hasText: "Which fonts?" }).waitFor({ timeout: 10_000 });
+    await shell.locator(".pd-row[data-workspace='website'] .pd-count-decide", { hasText: "1 to decide" }).waitFor({ timeout: 10_000 });
+    await driven.picture("11-list-with-a-board");
+    // The system's dark mode, as both pages read it (Playwright's own emulation is light unless told).
+    await app.evaluate(({ nativeTheme }) => {
+      nativeTheme.themeSource = "dark";
+    });
+    for (const target of [shell, board]) await target.emulateMedia({ colorScheme: "dark" });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await driven.picture("12-list-with-a-board-dark");
+    await shell.locator(".pd-row[data-workspace='website'] .pd-row-more").click();
+    await shell.locator("[data-project='website-api']").waitFor();
+    await driven.picture("13-manage-workspace-dark");
+    await shell.locator("#manage-back").click();
+    await answerFolder(path.join(projects, "quiet"));
+    await shell.locator("#new-workspace").click();
+    await shell.locator("#choose-folder").click();
+    await shell.locator("#folder-shown", { hasText: "~/projects/quiet" }).waitFor();
+    await shell.locator("#flow-next").click();
+    await shell.locator("#agent-claude").check();
+    await shell.locator("#agent-codelead").check();
+    await shell.locator("#flow-next").click();
+    await shell.locator("[data-preview='block']").waitFor();
+    await driven.picture("14-new-step-3-dark");
+    await shell.locator("#flow-cancel").click();
+    await app.evaluate(({ nativeTheme }) => {
+      nativeTheme.themeSource = "system";
+    });
+    for (const target of [shell, board]) await target.emulateMedia({ colorScheme: "light" });
+    expect(fs.readdirSync(path.join(projects, "quiet"))).toEqual([]);
+  });
+
+  it("hides the list to nothing and brings it back; the board then fills the window under the strip", async () => {
+    await shell.locator("#hide-list").click();
+    await until(() => driven.hook<{ bounds: { x: number; y: number } }>("boardShown"), (shown) => shown.bounds.x === 0 && shown.bounds.y === 40, "the board under the strip");
+    await driven.picture("15-list-hidden");
+    await shell.locator("#show-list").click();
+    await until(() => driven.hook<{ bounds: { x: number } }>("boardShown"), (shown) => shown.bounds.x === 260, "the board beside the list again");
+  });
+
+  it("says, in the list and beside it, when a workspace cannot be read, and opens it again once it can", async () => {
+    const boardJson = path.join(myApp, "docs", "codelead", "board", "board.json");
+    const good = fs.readFileSync(boardJson, "utf8");
+    fs.writeFileSync(boardJson, "{ broken");
+    // Showing the list reads the counts of the workspaces that are not open again.
+    await shell.locator("#hide-list").click();
+    await shell.locator("#show-list").click();
+    await shell.locator(".pd-row[data-workspace='my-app'] .pd-trouble", { hasText: "Cannot be read" }).waitFor({ timeout: 10_000 });
+    await shell.locator(".pd-row[data-workspace='my-app'] .pd-row-open").click();
+    await shell.locator(".pd-title", { hasText: "my-app cannot be opened" }).waitFor();
+    await shell.locator(".pd-row[data-workspace='my-app'][aria-current='true']").waitFor();
+    expect(await driven.boardVisible()).toBe(false);
+    await driven.picture("16-cannot-be-read");
+    fs.writeFileSync(boardJson, good);
+    await shell.getByRole("button", { name: "Try again" }).click();
+    await until(() => driven.shownBoard(), (shown) => shown?.name === "my-app", "my-app open again");
+    await until(() => driven.boardVisible(), (visible) => visible, "my-app's board shown");
+  });
+
+  it("stays usable at 900 × 600", async () => {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(900, 600));
+    await until(() => driven.hook<{ bounds: { width: number; height: number } }>("boardShown"), (shown) => shown.bounds.width === 640 && shown.bounds.height === 600, "the board beside the list in a small window");
+    await driven.picture("17-small-window");
+    await answerFolder(path.join(projects, "quiet"));
+    await shell.locator("#new-workspace").click();
+    await shell.locator("#choose-folder").click();
+    await shell.locator("#folder-shown", { hasText: "~/projects/quiet" }).waitFor();
+    await shell.locator("#flow-next").click();
+    await shell.locator("#agent-codex").check();
+    await shell.locator("#flow-next").click();
+    await shell.locator("[data-preview='block']").waitFor();
+    expect(await shell.locator("#flow-next").isVisible()).toBe(true);
+    await driven.picture("18-small-window-what-will-be-written");
+    await shell.locator("#flow-cancel").click();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
+    expect(fs.readdirSync(path.join(projects, "quiet"))).toEqual([]);
+  });
+
+  it("removes a workspace from the list and keeps every file", async () => {
+    const before = snapshot(myApp);
+    await shell.locator(".pd-row[data-workspace='my-app'] .pd-row-more").click();
+    await shell.locator("#forget").click();
+    await shell.locator(".pd-title", { hasText: "Remove my-app from the list" }).waitFor();
+    expect(await shell.locator("#manage-step .pd-lead").textContent()).toContain("The board and every file of its projects stay as they are");
+    await shell.locator("#sub-apply").click();
+    await until(() => driven.workspaces(), (list) => !list.some((entry) => entry.name === "my-app"), "my-app off the list");
+    expect(snapshot(myApp)).toEqual(before);
+    await shell.locator(".pd-row[data-workspace='my-app']").waitFor({ state: "detached" });
+    // Outside every workspace now, the pinboard command is the package's own: it finds the board of the repository it is in.
+    expect(fs.realpathSync(runPinboard(myApp, ["where"]).stdout.trim())).toBe(fs.realpathSync(path.join(myApp, "docs", "codelead", "board")));
   });
 });

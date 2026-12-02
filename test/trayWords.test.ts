@@ -24,7 +24,7 @@ describe("the tray's words", () => {
   });
 
   it("says when no board is open, while it is read, and when the server refuses it", () => {
-    expect(trayWords({ kind: "none" })).toEqual({ title: "", tooltip: "Pinboard: no board is open", lines: ["No board is open", "Open a board folder to see what waits on you"] });
+    expect(trayWords({ kind: "none" })).toEqual({ title: "", tooltip: "Pinboard: no board is open", lines: ["No board is open", "Open a workspace to see what waits on you"] });
     expect(trayWords({ kind: "reading", name: "b" }).lines[0]).toBe("Reading the board…");
     const problem = trayWords({ kind: "problem", name: "b", problem: "Refused: board.json cannot be used." });
     expect(problem.title).toBe("!");

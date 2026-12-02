@@ -1,14 +1,22 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
+  ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
+  protocol,
   screen,
   session,
   shell,
   Tray,
+  WebContentsView,
+  type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
   type NativeImage,
   type OpenDialogOptions,
@@ -16,36 +24,74 @@ import {
   type WebContents,
   type WebPreferences
 } from "electron";
+import { boardContext, defaultParticipants, projectNameRefusal, readBoardConfig, workspaceOf, type Participant } from "@codelead/pinboard/core";
+import { AGENTS, agentOf, blockFileOf } from "./agents.js";
+import { blockText } from "./agentWords.js";
 import { folderFromArgv } from "./arguments.js";
 import { checkBoardFolder } from "./boardFolder.js";
+import { realOf } from "./boardLookup.js";
 import { startBoardSession, type BoardSession } from "./boardSession.js";
 import { BoardWatch, type WatchResult } from "./boardWatch.js";
+import { countsOfClosedBoard } from "./closedCounts.js";
 import { markPng, type IconStyle } from "./icon.js";
 import { readJsonFile, writeJsonFile } from "./jsonFile.js";
+import { launcherPlace, launcherState, launcherText, loginShellPath, onPath, pathAdvice, type LauncherPlace } from "./launcher.js";
+import { hasBlock, readText, realFile, writeBlock } from "./markedBlock.js";
 import { navigationOf, requestAllowed } from "./navigation.js";
-import { boardOffer, createBoard } from "./newBoard.js";
-import { RecentBoards, sameFolder, type RecentBoard } from "./recentBoards.js";
+import { renameBoard } from "./participants.js";
+import { sameFolder } from "./recentBoards.js";
+import {
+  CALL,
+  REQUEST,
+  SIDEBAR_WIDTH,
+  STATE,
+  STRIP_HEIGHT,
+  type Content,
+  type FolderInfo,
+  type LauncherInfo,
+  type MethodName,
+  type NewWorkspaceInput,
+  type ProjectDetails,
+  type Result,
+  type ShellRequest,
+  type ShellState,
+  type Waiting,
+  type WorkspaceDetails,
+  type WorkspaceRow
+} from "./shellContract.js";
 import { trayWords, type TrayState, type TrayWords } from "./trayWords.js";
 import { MIN_SIZE, parseWindowState, windowPlacement, type WindowState } from "./windowState.js";
+import { applyChange, describeChange, firstMessages, guideNamesCodelead, type Change, type Preview, type SetupContext } from "./workspaceSetup.js";
+import { defaultProjectName, rootOfBoard, shownPath, StoreRefusal, WorkspaceStore, type Workspace } from "./workspaces.js";
 
 /**
- * Pinboard's desktop app: one board's page in a window of its own, served by the package's own board
- * server in this process (127.0.0.1, a free port), and what waits on the person in the menu bar
- * (macOS) or the tray (Windows). The page is the package's built page, unchanged; the app adds the
- * window, the counts, the folder dialog, the offer to create a board in a folder that has none, and
- * the recent boards.
+ * Pinboard's desktop app: one window, like the desktop apps of the chat assistants. On the left, the
+ * list of workspaces (the app's own page, src/shell, with New workspace on top); beside it, the open
+ * workspace's board: the package's page, unchanged, served by the package's board server in this
+ * process (127.0.0.1, a free port) in a view of its own. What waits on the person shows in each row of
+ * the list and, for the open workspace, in the menu bar (macOS) or the tray (Windows).
  *
- * The window is a plain browser of that one origin: no preload, no Node, sandboxed. Whatever would
- * take it elsewhere is refused there and handed to the system (navigation.ts).
+ * A workspace is a board; its projects are the folders the person works in (workspaces.ts). New
+ * workspace, Manage and the `pinboard` command are steps inside the window (the app's page), which
+ * covers the board while one is open: nothing is written before the step that says what will be.
+ *
+ * The board's view is a plain browser of that one origin: no preload, no Node, sandboxed; whatever
+ * would take it elsewhere is refused there and handed to the system (navigation.ts). The app's page
+ * is another plain browser, of the app's own scheme (pinboard-app://shell), in a session of its own,
+ * with one preload bridge to the main process (preload.ts; every call checked here).
  *
  * PINBOARD_DESKTOP_TEST=1 (the end-to-end test only) keeps the app's files in
- * PINBOARD_DESKTOP_USER_DATA, records what it would hand to the system or say or ask in a dialog
- * instead of doing it (the answer to the offer of a new board is the test's to set), and exposes what
- * the tray shows as `globalThis.__pinboardDesktop`. Without it, none of that exists.
+ * PINBOARD_DESKTOP_USER_DATA, shows paths under PINBOARD_DESKTOP_HOME and puts the `pinboard` command
+ * there, takes the person's name from PINBOARD_DESKTOP_USER_NAME and the PATH from
+ * PINBOARD_DESKTOP_PATH, records what it would hand to the system (a dialog's words, a folder to
+ * choose, an address, the clipboard, a folder to show) instead of doing it, and exposes what the
+ * tray shows as `globalThis.__pinboardDesktop`. Without it, none of that exists.
  */
 
 const TEST = process.env.PINBOARD_DESKTOP_TEST === "1";
 const MAC = process.platform === "darwin";
+const SHELL_SCHEME = "pinboard-app";
+const SHELL_ORIGIN = `${SHELL_SCHEME}://shell`;
 const log = (line: string): void => console.error(line);
 
 if (TEST) {
@@ -56,32 +102,35 @@ if (TEST) {
   } else app.setPath("userData", userData);
 }
 
-/** What the app hands to the system: a dialog's words, a question, a folder to choose, an address to open. The test records them instead. */
+/** The home folder: where paths are shown from (`~/…`) and where the `pinboard` command goes. */
+const HOME = TEST && process.env.PINBOARD_DESKTOP_HOME ? process.env.PINBOARD_DESKTOP_HOME : os.homedir();
+
+// The app's own scheme, for its page: a standard, secure origin of its own (before the app is ready).
+protocol.registerSchemesAsPrivileged([{ scheme: SHELL_SCHEME, privileges: { standard: true, secure: true } }]);
+
+/** What the app hands to the system. The test records it instead. */
 interface Outside {
-  /** Resolves once the person has read it (the folder dialog then comes back, never both at once). */
   tell(message: string, detail: string): Promise<void>;
-  /** A question with two buttons, the first the default and the second Cancel; true when the person picks the first. */
-  ask(message: string, detail: string, buttons: [string, string]): Promise<boolean>;
   chooseFolder(parent: BrowserWindow | undefined, start: string | undefined): Promise<string | undefined>;
   openExternal(url: string): void;
+  copy(text: string): void;
+  reveal(folder: string): void;
 }
 
-const recorded = { told: [] as Array<{ message: string; detail: string }>, asked: 0, questions: [] as Array<{ message: string; detail: string; buttons: [string, string] }>, opened: [] as string[] };
-/** The test's answer to the next questions (Cancel until it says otherwise). */
-let testAnswer = false;
+const recorded = { told: [] as Array<{ message: string; detail: string }>, asked: 0, opened: [] as string[], copied: [] as string[], revealed: [] as string[] };
+/** The folders the test's folder dialog answers with, in turn (Cancel when there is none). */
+const testFolders: Array<string | null> = [];
 
 const outside: Outside = TEST
   ? {
       tell: async (message, detail) => void recorded.told.push({ message, detail }),
-      ask: async (message, detail, buttons) => {
-        recorded.questions.push({ message, detail, buttons });
-        return testAnswer;
-      },
       chooseFolder: async () => {
         recorded.asked += 1;
-        return undefined;
+        return testFolders.shift() ?? undefined;
       },
-      openExternal: (url) => void recorded.opened.push(url)
+      openExternal: (url) => void recorded.opened.push(url),
+      copy: (text) => void recorded.copied.push(text),
+      reveal: (folder) => void recorded.revealed.push(folder)
     }
   : {
       tell: async (message, detail) => {
@@ -89,17 +138,11 @@ const outside: Outside = TEST
         const parent = window;
         await (parent && parent.isVisible() ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options));
       },
-      ask: async (message, detail, buttons) => {
-        const options = { type: "question" as const, message, detail, buttons, defaultId: 0, cancelId: 1, noLink: true };
-        const parent = window;
-        const answer = await (parent && parent.isVisible() ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options));
-        return answer.response === 0;
-      },
       chooseFolder: async (parent, start) => {
         const options: OpenDialogOptions = {
-          title: "Open a board folder",
-          buttonLabel: "Open",
-          message: "Choose a board folder, the repository that holds one, or a folder to create a board in.",
+          title: "Choose the project's folder",
+          buttonLabel: "Choose",
+          message: "Choose the folder of a project, or make a new one here.",
           // createDirectory: macOS's dialog offers New Folder (Windows' always does).
           properties: ["openDirectory", "createDirectory"],
           ...(start ? { defaultPath: start } : {})
@@ -109,10 +152,12 @@ const outside: Outside = TEST
       },
       openExternal: (url) => {
         shell.openExternal(url).catch((error: unknown) => log(`Pinboard: could not open ${url}: ${error instanceof Error ? error.message : String(error)}`));
-      }
+      },
+      copy: (text) => clipboard.writeText(text),
+      reveal: (folder) => shell.showItemInFolder(folder)
     };
 
-/** The window's preferences: a browser of one origin, nothing more. */
+/** A browser of one origin, nothing more: the board's view, and (with its preload) the app's page. */
 const PREFERENCES: WebPreferences = {
   contextIsolation: true,
   nodeIntegration: false,
@@ -129,29 +174,52 @@ const PREFERENCES: WebPreferences = {
 };
 
 interface OpenBoard {
+  dir: string;
   session: BoardSession;
   watch: BoardWatch;
   name: string;
 }
 
 let window: BrowserWindow | undefined;
+let boardView: WebContentsView | undefined;
+let shellSession: Session | undefined;
 let tray: Tray | undefined;
 let board: OpenBoard | undefined;
+/** The workspace the window is about (its row is marked in the list): the open board's, or one that could not be opened. */
+let selected: string | undefined;
 let trayState: TrayState = { kind: "none" };
 let shownWords: TrayWords = trayWords(trayState);
 let quitting = false;
 let stopped = false;
-let recent: RecentBoards;
+let store: WorkspaceStore;
+let content: Content = { kind: "choose" };
+let collapsed = false;
+/** Whether a step of the app's page covers the board (New workspace, Manage). */
+let covered = false;
+let shellReady = false;
+const pendingRequests: ShellRequest[] = [];
+/** What waits in the workspaces that are not open, by board folder. */
+const waiting = new Map<string, Waiting>();
+/** The folders the person gave the app (the folder dialog, the command line): the only ones a new workspace or project may be made in. */
+const knownFolders = new Set<string>();
 
-const pageDir = (): string => (app.isPackaged ? path.join(process.resourcesPath, "page") : path.join(app.getAppPath(), "build", "page"));
+const appRoot = (): string => app.getAppPath();
+const pageDir = (): string => (app.isPackaged ? path.join(process.resourcesPath, "page") : path.join(appRoot(), "build", "page"));
+const shellDir = (): string => path.join(appRoot(), "build", "shell");
 const currentOrigin = (): string | undefined => board?.session.origin;
+const keyOf = (dir: string): string => (MAC || process.platform === "win32" ? path.resolve(dir).toLowerCase() : path.resolve(dir));
+const shown = (folder: string): string => shownPath(folder, HOME);
+/** Words for the app's page: a path under the home folder in them reads `~/…`, as the page shows every path. */
+const homeWords = (words: string): string => [...new Set([realOf(HOME), path.resolve(HOME)])].reduce((text, home) => text.split(`${home}${path.sep}`).join(`~${path.sep}`), words);
+const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 // ---------------------------------------------------------------------------------------------
-// The app's own state: the window's place and the port, in its user-data folder.
+// The app's own state: the window's place, the port, whether the list is hidden.
 
 interface AppState {
   window?: WindowState;
   port?: number;
+  collapsed?: boolean;
 }
 
 const stateFile = (): string => path.join(app.getPath("userData"), "app-state.json");
@@ -162,14 +230,14 @@ function readAppState(): AppState {
   const entry = value as Record<string, unknown>;
   const windowState = parseWindowState(entry.window);
   const port = typeof entry.port === "number" && Number.isInteger(entry.port) && entry.port > 1023 && entry.port < 65536 ? entry.port : undefined;
-  return { ...(windowState ? { window: windowState } : {}), ...(port ? { port } : {}) };
+  return { ...(windowState ? { window: windowState } : {}), ...(port ? { port } : {}), ...(entry.collapsed === true ? { collapsed: true } : {}) };
 }
 
 function writeAppState(change: Partial<AppState>): void {
   try {
     writeJsonFile(stateFile(), { schema: "pinboard.desktop.state/1", ...readAppState(), ...change });
   } catch (error) {
-    log(`Pinboard: could not keep the app's state: ${error instanceof Error ? error.message : String(error)}`);
+    log(`Pinboard: could not keep the app's state: ${message(error)}`);
   }
 }
 
@@ -184,21 +252,17 @@ function iconOf(style: IconStyle, points: number): NativeImage {
   return image;
 }
 
-/**
- * The application's icon (assets/icon.png, made from assets/icon.svg by `npm run icons`, copied into
- * build/ by the build): the window's on Windows and Linux, and the Dock's on macOS when the app runs
- * from its sources. The packed app carries assets/icon.icns or icon.ico in its bundle instead.
- * Undefined when the file is missing: the window and the Dock keep Electron's own.
- */
+/** The application's icon (build/icon.png, from assets/icon.png): the window's on Windows and Linux, and the Dock's from the sources. */
 function appIcon(): NativeImage | undefined {
-  const image = nativeImage.createFromPath(path.join(app.getAppPath(), "build", "icon.png"));
+  const image = nativeImage.createFromPath(path.join(appRoot(), "build", "icon.png"));
   return image.isEmpty() ? undefined : image;
 }
 
 // ---------------------------------------------------------------------------------------------
-// The guards: every web contents the app makes (the window, and anything it would open) stays on the app's origin.
+// The guards
 
-function guard(contents: WebContents): void {
+/** The board's view (and anything it would open) stays on the board's origin. */
+function guardBoard(contents: WebContents): void {
   contents.on("will-navigate", (event) => {
     const decision = navigationOf(event.url, currentOrigin());
     if (decision === "stay") return;
@@ -215,28 +279,83 @@ function guard(contents: WebContents): void {
   contents.setWindowOpenHandler(({ url }) => {
     const decision = navigationOf(url, currentOrigin());
     if (decision === "external") outside.openExternal(url);
-    else if (decision === "stay" && window) void window.loadURL(url);
+    else if (decision === "stay" && boardView) void boardView.webContents.loadURL(url);
     return { action: "deny" };
   });
   contents.on("will-attach-webview", (event) => event.preventDefault());
 }
 
-function harden(target: Session): void {
+/** The app's page never leaves its own origin, and opens nothing. */
+function guardShell(contents: WebContents): void {
+  const ownPage = (url: string): boolean => url.startsWith(`${SHELL_ORIGIN}/`);
+  contents.on("will-navigate", (event) => {
+    if (!ownPage(event.url)) event.preventDefault();
+  });
+  contents.on("will-frame-navigate", (event) => {
+    if (!ownPage(event.url)) event.preventDefault();
+  });
+  contents.on("will-redirect", (event) => event.preventDefault());
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+}
+
+function harden(target: Session, allowed: (url: string) => boolean): void {
   target.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   target.setPermissionCheckHandler(() => false);
-  target.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !requestAllowed(details.url, currentOrigin()) }));
+  target.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !allowed(details.url) }));
   target.on("will-download", (event) => event.preventDefault());
   if (!MAC) target.setSpellCheckerEnabled(false);
 }
 
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".svg": "image/svg+xml",
+  ".png": "image/png"
+};
+const SHELL_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/** The app's page: its own files (build/shell), and the board page's stylesheet and fonts (build/page), so that both read as one app. */
+function setUpShellSession(): Session {
+  const target = session.fromPartition("pinboard-shell");
+  harden(target, (url) => url.startsWith(`${SHELL_ORIGIN}/`) || url.startsWith("devtools:") || url.startsWith("data:"));
+  target.protocol.handle(SHELL_SCHEME, (request) => {
+    const url = new URL(request.url);
+    const relative = decodeURIComponent(url.pathname).replace(/^\/+/, "") || "index.html";
+    const [base, rest] = relative.startsWith("page/") ? [pageDir(), relative.slice("page/".length)] : relative.startsWith("fonts/") ? [pageDir(), relative] : [shellDir(), relative];
+    const file = path.resolve(base, rest);
+    if (url.host !== "shell" || !file.startsWith(`${path.resolve(base)}${path.sep}`)) return new Response("Not found", { status: 404 });
+    try {
+      const body = fs.readFileSync(file);
+      return new Response(body, { headers: { "Content-Type": TYPES[path.extname(file)] ?? "application/octet-stream", "Content-Security-Policy": SHELL_POLICY, "Cache-Control": "no-store" } });
+    } catch {
+      return new Response("Not found", { status: 404 });
+    }
+  });
+  return target;
+}
+
 // ---------------------------------------------------------------------------------------------
-// The window
+// The window: the app's page, and the board's view beside its list
 
 let saveTimer: NodeJS.Timeout | undefined;
 
 function keepWindowPlace(target: BrowserWindow): void {
   if (target.isDestroyed() || target.isMinimized() || target.isFullScreen()) return;
   writeAppState({ window: { bounds: target.getNormalBounds(), maximized: target.isMaximized() } });
+}
+
+const darkGround = (): string => (nativeTheme.shouldUseDarkColors ? "#060b18" : "#f3f6fb");
+
+/** Where the board goes: beside the list, or under the strip when the list is hidden; shown only when it is the content and nothing covers it. */
+function layout(): void {
+  if (!window || !boardView || window.isDestroyed()) return;
+  const [width = 0, height = 0] = window.getContentSize();
+  boardView.setBounds(collapsed ? { x: 0, y: STRIP_HEIGHT, width, height: Math.max(0, height - STRIP_HEIGHT) } : { x: SIDEBAR_WIDTH, y: 0, width: Math.max(0, width - SIDEBAR_WIDTH), height });
+  boardView.setVisible(board !== undefined && content.kind === "board" && !covered);
+  if (MAC) window.setWindowButtonPosition(collapsed ? { x: 16, y: 13 } : { x: 18, y: 20 });
 }
 
 function createWindow(): BrowserWindow {
@@ -251,9 +370,13 @@ function createWindow(): BrowserWindow {
     minHeight: MIN_SIZE.height,
     show: false,
     title: "Pinboard",
+    backgroundColor: darkGround(),
+    ...(MAC ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 20 } } : {}),
     ...(icon ? { icon } : {}),
-    webPreferences: { ...PREFERENCES }
+    webPreferences: { ...PREFERENCES, session: shellSession, preload: path.join(appRoot(), "build", "preload.cjs") }
   });
+  // The window's title is the board page's own (its name, and what is new); the app's page has none of its own to give.
+  created.on("page-title-updated", (event) => event.preventDefault());
   created.once("ready-to-show", () => {
     if (placement.maximized) created.maximize();
     created.show();
@@ -262,7 +385,10 @@ function createWindow(): BrowserWindow {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => keepWindowPlace(created), 500);
   };
-  created.on("resize", later);
+  created.on("resize", () => {
+    layout();
+    later();
+  });
   created.on("move", later);
   // Closing the window hides it: the board stays open in the menu bar or the tray. Quit ends the app.
   created.on("close", (event) => {
@@ -273,48 +399,152 @@ function createWindow(): BrowserWindow {
   });
   created.on("closed", () => {
     if (window === created) window = undefined;
+    boardView = undefined;
+    shellReady = false;
   });
+  created.on("focus", () => refreshClosed());
+
+  const view = new WebContentsView({ webPreferences: { ...PREFERENCES } });
+  view.setBackgroundColor(darkGround());
+  view.setVisible(false);
+  view.webContents.on("page-title-updated", (_event, title) => {
+    if (!created.isDestroyed()) created.setTitle(title);
+  });
+  created.contentView.addChildView(view);
+  // An empty page until a board opens: a view that never loaded anything is a page no tool can attach to.
+  void view.webContents.loadURL("about:blank");
+  boardView = view;
   window = created;
+  layout();
+  shellReady = false;
+  created.webContents.on("did-start-loading", () => {
+    shellReady = false;
+  });
+  void created.loadURL(`${SHELL_ORIGIN}/index.html`);
   return created;
 }
 
 function showWindow(): void {
-  if (!board) return;
   const target = window ?? createWindow();
-  if (target.webContents.getURL() === "") void target.loadURL(board.session.url);
   if (target.isMinimized()) target.restore();
   target.show();
   target.focus();
 }
 
 // ---------------------------------------------------------------------------------------------
-// The menu bar's item (macOS) or the tray's icon (Windows), and the application's menu
+// The app's page: its state, and what it is asked to show
 
-function folderLabel(entry: RecentBoard): string {
-  const parts = entry.dir.split(/[\\/]+/).filter((part) => part !== "");
-  const tail = parts.slice(-3).join("/") === "docs/codelead/board" ? parts[parts.length - 4] : parts[parts.length - 1];
-  return tail ? `${entry.name} (${tail})` : entry.name;
+function waitingOf(workspace: Workspace): Waiting {
+  if (board && sameFolder(board.dir, workspace.dir)) {
+    if (trayState.kind === "counted") return { kind: "counted", addressed: trayState.counts.addressed, decisions: trayState.counts.decisions };
+    if (trayState.kind === "problem") return { kind: "problem", reason: trayState.problem };
+    return { kind: "reading" };
+  }
+  return waiting.get(keyOf(workspace.dir)) ?? { kind: "reading" };
 }
 
-function recentItems(): MenuItemConstructorOptions[] {
-  return recent.list().map((entry) => ({
-    label: folderLabel(entry),
+function shellState(): ShellState {
+  const list = store.list();
+  const rows: WorkspaceRow[] = list.map((workspace) => ({
+    id: workspace.dir,
+    name: workspace.name,
+    projects: workspace.projects.length,
+    open: selected !== undefined && sameFolder(selected, workspace.dir),
+    waiting: waitingOf(workspace)
+  }));
+  const shownContent: Content = content.kind === "choose" && list.length === 0 ? { kind: "empty" } : content;
+  return {
+    platform: process.platform,
+    collapsed,
+    rows,
+    ...(selected ? { openId: selected } : {}),
+    content: shownContent,
+    agents: AGENTS.map((agent) => ({ id: agent.id, name: agent.name, does: agent.does }))
+  };
+}
+
+let pushing = false;
+
+/** Sends the page the state (once per turn, however many changes there were). */
+function pushState(): void {
+  if (pushing) return;
+  pushing = true;
+  setImmediate(() => {
+    pushing = false;
+    if (window && !window.isDestroyed() && shellReady) window.webContents.send(STATE, shellState());
+  });
+}
+
+function sendRequest(request: ShellRequest): void {
+  showWindow();
+  if (window && shellReady) window.webContents.send(REQUEST, request);
+  else pendingRequests.push(request);
+}
+
+function setContent(next: Content): void {
+  content = next;
+  layout();
+  pushState();
+}
+
+// ---------------------------------------------------------------------------------------------
+// What waits in the workspaces that are not open (closedCounts.ts)
+
+let counting = false;
+let countAgain = false;
+
+/** Reads the counts of every workspace that is not open, one at a time, and tells the page after each. */
+function refreshClosed(): void {
+  if (counting) {
+    countAgain = true;
+    return;
+  }
+  counting = true;
+  const queue = store.list().filter((workspace) => !(board && sameFolder(board.dir, workspace.dir)));
+  const next = (): void => {
+    const workspace = queue.shift();
+    if (!workspace) {
+      counting = false;
+      if (countAgain) {
+        countAgain = false;
+        refreshClosed();
+      }
+      return;
+    }
+    const result: WatchResult = countsOfClosedBoard(workspace.dir);
+    waiting.set(keyOf(workspace.dir), "counts" in result ? { kind: "counted", addressed: result.counts.addressed, decisions: result.counts.decisions } : { kind: "problem", reason: homeWords(result.problem) });
+    pushState();
+    setImmediate(next);
+  };
+  setImmediate(next);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The menu bar's item (macOS) or the tray's icon (Windows), and the application's menu
+
+function workspaceItems(list: Workspace[]): MenuItemConstructorOptions[] {
+  return list.map((workspace) => ({
+    label: workspace.name,
     type: "checkbox" as const,
-    checked: board !== undefined && sameFolder(board.session.dir, entry.dir),
-    click: () => void openBoard(entry.dir)
+    checked: board !== undefined && sameFolder(board.dir, workspace.dir),
+    click: () => {
+      showWindow();
+      void openWorkspace(workspace.dir);
+    }
   }));
 }
 
 function trayMenu(words: TrayWords): Menu {
   const open = board !== undefined;
+  const list = store.list();
   const items: MenuItemConstructorOptions[] = [
     { label: board ? board.name : "Pinboard", enabled: false },
     { label: words.lines[0], enabled: open, click: showWindow },
     ...(words.lines[1] !== "" ? [{ label: words.lines[1], enabled: open, click: showWindow }] : []),
     { type: "separator" },
     { label: "Show the board", enabled: open, click: showWindow },
-    { label: "Open a board folder…", click: () => void chooseBoard() },
-    { label: "Recent boards", enabled: recent.list().length > 0, submenu: recentItems() },
+    { label: "New workspace…", click: () => sendRequest({ kind: "new-workspace" }) },
+    { label: "Workspaces", enabled: list.length > 0, submenu: workspaceItems(list) },
     { type: "separator" },
     { label: "Quit", click: () => app.quit() }
   ];
@@ -330,13 +560,18 @@ function renderTray(): void {
 }
 
 function applicationMenu(): Menu {
+  const recent = store.recent();
   const template: MenuItemConstructorOptions[] = [
     ...(MAC ? [{ role: "appMenu" as const }] : []),
     {
       label: "File",
       submenu: [
-        { label: "Open a Board Folder…", accelerator: "CmdOrCtrl+O", click: () => void chooseBoard() },
-        { label: "Open Recent", enabled: recent.list().length > 0, submenu: recentItems() },
+        { label: "New Workspace…", accelerator: "CmdOrCtrl+N", click: () => sendRequest({ kind: "new-workspace" }) },
+        { label: "Add an Existing Folder…", accelerator: "CmdOrCtrl+O", click: () => sendRequest({ kind: "add-existing" }) },
+        { label: "Open Recent", enabled: recent.length > 0, submenu: workspaceItems(recent) },
+        { type: "separator" },
+        { label: "Manage This Workspace…", enabled: board !== undefined, click: () => board && sendRequest({ kind: "manage", id: board.dir }) },
+        { label: "The pinboard Command…", click: () => sendRequest({ kind: "command" }) },
         { type: "separator" },
         MAC ? { role: "close" as const } : { role: "quit" as const }
       ]
@@ -345,12 +580,14 @@ function applicationMenu(): Menu {
     {
       label: "View",
       submenu: [
-        { role: "reload" },
-        ...(app.isPackaged ? [] : [{ role: "toggleDevTools" as const }]),
+        { label: "Show or Hide the List", accelerator: MAC ? "Ctrl+Cmd+S" : "Ctrl+Shift+S", click: () => setCollapsed(!collapsed) },
         { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
+        { label: "Reload the Board", accelerator: "CmdOrCtrl+R", enabled: board !== undefined, click: () => boardView?.webContents.reload() },
+        ...(app.isPackaged ? [] : [{ label: "Toggle Developer Tools", accelerator: MAC ? "Alt+Cmd+I" : "Ctrl+Shift+I", click: () => (boardView?.webContents.isFocused() ? boardView.webContents : window?.webContents)?.toggleDevTools() }]),
+        { type: "separator" },
+        { label: "Actual Size", accelerator: "CmdOrCtrl+0", click: () => boardView?.webContents.setZoomLevel(0) },
+        { label: "Zoom In", accelerator: "CmdOrCtrl+Plus", click: () => boardView && boardView.webContents.setZoomLevel(boardView.webContents.getZoomLevel() + 0.5) },
+        { label: "Zoom Out", accelerator: "CmdOrCtrl+-", click: () => boardView && boardView.webContents.setZoomLevel(boardView.webContents.getZoomLevel() - 0.5) },
         { type: "separator" },
         { role: "togglefullscreen" }
       ]
@@ -363,15 +600,25 @@ function applicationMenu(): Menu {
 function refreshMenus(): void {
   renderTray();
   Menu.setApplicationMenu(applicationMenu());
+  pushState();
+}
+
+function setCollapsed(next: boolean): void {
+  collapsed = next;
+  writeAppState({ collapsed });
+  layout();
+  pushState();
+  if (!collapsed) refreshClosed();
 }
 
 // ---------------------------------------------------------------------------------------------
-// Opening a board
+// Opening a workspace's board
 
 function counted(watch: BoardWatch, name: string, result: WatchResult): void {
   if (!board || board.watch !== watch) return;
   trayState = "counts" in result ? { kind: "counted", name, counts: result.counts } : { kind: "problem", name, problem: result.problem };
   renderTray();
+  pushState();
 }
 
 /** One board opens at a time: a folder sent by a second start waits for the one being opened. */
@@ -392,142 +639,561 @@ async function closeBoard(): Promise<void> {
   if (!current) return;
   current.watch.close();
   await current.session.close();
+  trayState = { kind: "none" };
 }
 
-/**
- * Opens the board in a folder in the window. A folder with no board gets the offer to create one
- * there (Cancel writes nothing); any other folder that is not a board is refused, in words. True
- * when a board is open.
- */
-function openBoard(folder: string): Promise<boolean> {
-  return oneAtATime(() => openNow(folder));
+/** Opens a workspace of the list in the window. A board that cannot be opened is said beside the list, in words. True when its board is open. */
+function openWorkspace(dir: string, project?: string): Promise<boolean> {
+  return oneAtATime(() => openNow(dir, project));
 }
 
-/** The offer of a new board in a folder that has none (newBoard.ts). True once the board is there. */
-async function offerBoard(folder: string): Promise<boolean> {
-  const offer = boardOffer(folder);
-  if (!(await outside.ask(offer.message, offer.detail, offer.buttons))) return false;
-  try {
-    createBoard(offer);
-    return true;
-  } catch (error) {
-    await outside.tell("The board cannot be created", error instanceof Error ? error.message : String(error));
-    return false;
-  }
-}
-
-async function openNow(folder: string): Promise<boolean> {
-  let checked = checkBoardFolder(folder);
-  if (!checked.ok && checked.kind === "no-board") {
-    if (!(await offerBoard(folder))) return false;
-    checked = checkBoardFolder(folder);
-  }
+async function openNow(dir: string, project?: string): Promise<boolean> {
+  const workspace = store.find(dir);
+  selected = workspace?.dir ?? dir;
+  const checked = checkBoardFolder(dir);
   if (!checked.ok) {
-    await outside.tell("That folder is not a board", checked.reason);
+    if (board && sameFolder(board.dir, dir)) await closeBoard();
+    waiting.set(keyOf(dir), { kind: "problem", reason: homeWords(checked.reason) });
+    setContent({ kind: "problem", title: `${workspace?.name ?? path.basename(dir)} cannot be opened`, reason: homeWords(checked.reason), ...(workspace ? { id: workspace.dir } : {}) });
+    refreshMenus();
     return false;
   }
-  if (board && sameFolder(board.session.dir, checked.dir)) {
-    showWindow();
+  const address = (base: string): string => (project ? `${base}?project=${encodeURIComponent(project)}` : base);
+  if (board && sameFolder(board.dir, checked.dir)) {
+    if (project && boardView) await boardView.webContents.loadURL(address(board.session.url)).catch(() => undefined);
+    setContent({ kind: "board" });
     return true;
   }
+  const previous = board?.dir;
   await closeBoard();
+  if (previous) waiting.delete(keyOf(previous));
+  setContent({ kind: "loading", name: checked.name });
   let opened: BoardSession;
   try {
     const port = readAppState().port;
     opened = await startBoardSession({ dir: checked.dir, pageDir: pageDir(), ...(port ? { port } : {}), log });
   } catch (error) {
-    // The board shown before is closed already: its page would answer nothing, so the window goes too.
-    window?.hide();
     trayState = { kind: "none" };
+    setContent({ kind: "problem", title: `${checked.name} cannot be opened`, reason: homeWords(message(error)), ...(workspace ? { id: workspace.dir } : {}) });
     refreshMenus();
-    await outside.tell("The board cannot be opened", error instanceof Error ? error.message : String(error));
     return false;
   }
   writeAppState({ port: opened.port });
-  recent.remember(checked.dir, checked.name);
+  store.opened(workspace?.dir ?? checked.dir, checked.name);
   const name = checked.name;
   const watch: BoardWatch = new BoardWatch(opened.url, (result) => counted(watch, name, result), { log });
-  board = { session: opened, watch, name };
+  board = { dir: workspace?.dir ?? checked.dir, session: opened, watch, name };
   trayState = { kind: "reading", name };
-  refreshMenus();
   watch.start();
-  const target = window ?? createWindow();
+  refreshMenus();
+  if (!window) createWindow();
   try {
-    await target.loadURL(opened.url);
+    await boardView?.webContents.loadURL(address(opened.url));
   } catch (error) {
-    log(`Pinboard: the window did not load the board: ${error instanceof Error ? error.message : String(error)}`);
+    log(`Pinboard: the window did not load the board: ${message(error)}`);
   }
-  showWindow();
+  setContent({ kind: "board" });
+  if (previous) refreshClosed();
   return true;
 }
 
-let choosing = false;
-
-/** The folder dialog, again after a folder that is not a board (or a new board declined), until a board opens or the person cancels. */
-async function chooseBoard(): Promise<boolean> {
-  if (choosing) return false;
-  choosing = true;
-  try {
-    for (;;) {
-      const last = recent.list()[0];
-      const folder = await outside.chooseFolder(window, last ? path.dirname(last.dir) : undefined);
-      if (folder === undefined) return false;
-      if (await openBoard(folder)) return true;
+/**
+ * A folder given on the command line (or by a second start): a board is added to the list as a
+ * workspace and opened; a project of a workspace opens that workspace on it; a folder with no board
+ * opens New workspace with the folder filled in; anything else is refused in words.
+ */
+async function openFolder(folder: string): Promise<void> {
+  const resolved = path.resolve(folder);
+  const checked = checkBoardFolder(resolved);
+  if (checked.ok) {
+    let workspace = store.find(checked.dir);
+    if (!workspace) {
+      const root = rootOfBoard(checked.dir);
+      try {
+        workspace = store.add({ dir: checked.dir, name: checked.name, project: { name: defaultProjectName(root), folder: root } });
+      } catch (error) {
+        await outside.tell("That folder cannot be added", message(error));
+        return;
+      }
     }
-  } finally {
-    choosing = false;
+    showWindow();
+    await openWorkspace(workspace.dir);
+    return;
+  }
+  const project = store.projectAt(resolved);
+  if (project) {
+    showWindow();
+    await openWorkspace(project.workspace.dir, project.project.name);
+    return;
+  }
+  if (checked.kind === "no-board") {
+    knownFolders.add(resolved);
+    sendRequest({ kind: "new-workspace", folder: folderInfo(resolved) });
+    return;
+  }
+  await outside.tell("That folder is not a board", checked.reason);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The `pinboard` command (launcher.ts)
+
+function launcherTarget(): { place: LauncherPlace; text: string } {
+  const place = launcherPlace(process.platform, HOME, TEST ? undefined : process.env.LOCALAPPDATA);
+  const cli = app.isPackaged ? path.join(process.resourcesPath, "pinboard-cli", "cli.js") : path.join(appRoot(), "build", "cli.js");
+  return { place, text: launcherText({ runtime: process.execPath, cli, workspaces: store.file }, process.platform) };
+}
+
+/** The PATH of a terminal of the person's shell, read once (the app's own PATH may be the Finder's short one). */
+let loginPath: Promise<string | undefined> | undefined;
+
+async function launcherInfo(): Promise<LauncherInfo> {
+  const { place, text } = launcherTarget();
+  const state = launcherState(place, text);
+  const pathValue = TEST ? process.env.PINBOARD_DESKTOP_PATH : process.env.PATH;
+  let found: boolean | "unknown" = onPath(place.dir, pathValue, process.platform, HOME);
+  if (!found && !TEST && process.platform !== "win32") {
+    loginPath ??= loginShellPath(process.env.SHELL);
+    const login = await loginPath;
+    found = login === undefined ? "unknown" : onPath(place.dir, login, process.platform, HOME);
+  }
+  return {
+    state: state.kind,
+    current: state.kind === "ours" && state.current,
+    fileShown: shown(place.file),
+    dirShown: shown(place.dir),
+    onPath: found,
+    ...(found === true ? {} : { advice: pathAdvice(place.dir, process.platform, HOME, TEST ? "/bin/zsh" : process.env.SHELL) })
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the app's page asks (shellContract.ts)
+
+function setup(): SetupContext {
+  return { store, home: HOME, platform: process.platform, launcher: launcherTarget() };
+}
+
+function person(): Participant {
+  return defaultParticipants(TEST ? process.env.PINBOARD_DESKTOP_USER_NAME : undefined)[0]!;
+}
+
+class Refusal extends Error {}
+
+const text = (value: unknown, what: string): string => {
+  if (typeof value !== "string") throw new Refusal(`${what} is missing.`);
+  return value;
+};
+
+function workspaceNamed(id: unknown): Workspace {
+  const workspace = store.find(text(id, "The workspace"));
+  if (!workspace) throw new Refusal("That workspace is not in the list any more.");
+  return workspace;
+}
+
+function cleanName(value: unknown): string {
+  const name = text(value, "The name").replace(/\s+/g, " ").trim();
+  if (name === "") throw new Refusal("Give the workspace a name.");
+  if (name.length > 80) throw new Refusal("The name is longer than 80 characters.");
+  return name;
+}
+
+function givenFolder(value: unknown): string {
+  const folder = path.resolve(text(value, "The folder"));
+  if (!knownFolders.has(folder)) throw new Refusal("Choose the folder again.");
+  return folder;
+}
+
+function projectFolder(workspace: Workspace, value: unknown): string {
+  const folder = text(value, "The folder");
+  const project = workspace.projects.find((entry) => sameFolder(entry.folder, folder));
+  if (!project) throw new Refusal("That folder is not a project of this workspace.");
+  return project.folder;
+}
+
+function knownAgent(value: unknown): string {
+  const id = text(value, "The agent");
+  if (!agentOf(id)) throw new Refusal(`Pinboard does not know the agent ${id}.`);
+  return id;
+}
+
+function folderInfo(folder: string): FolderInfo {
+  const checked = checkBoardFolder(folder);
+  const base: FolderInfo = { folder, folderShown: shown(folder), name: path.basename(folder) || "workspace", projectName: defaultProjectName(folder) };
+  if (checked.ok) {
+    const root = rootOfBoard(checked.dir);
+    const listed = store.find(checked.dir);
+    return {
+      ...base,
+      folder: root,
+      folderShown: shown(root),
+      name: checked.name,
+      projectName: listed?.projects[0]?.name ?? defaultProjectName(root),
+      board: { name: checked.name, dirShown: shown(checked.dir) },
+      ...(listed ? { problem: `This folder is the workspace ${listed.name} already.` } : {})
+    };
+  }
+  const project = store.projectAt(folder);
+  if (project) return { ...base, problem: `This folder is the project ${project.project.name} of the workspace ${project.workspace.name} already.` };
+  if (checked.kind === "no-board") return base;
+  return { ...base, problem: homeWords(checked.reason) };
+}
+
+/** The change New workspace makes for what the person gave. */
+function workspaceChange(input: NewWorkspaceInput): Change {
+  const folder = givenFolder(input.folder);
+  const name = cleanName(input.name);
+  const projectName = text(input.projectName, "The project's name").trim();
+  const refusal = projectNameRefusal(projectName);
+  if (refusal) throw new Refusal(`${refusal}.`);
+  const agents = [...new Set((Array.isArray(input.agents) ? input.agents : []).map(knownAgent))];
+  const checked = checkBoardFolder(folder);
+  if (checked.ok) return { dir: checked.dir, addWorkspace: { name: checked.name, project: { name: projectName, folder: rootOfBoard(checked.dir) } } };
+  if (checked.kind !== "no-board") throw new Refusal(checked.reason);
+  const dir = path.join(folder, "docs", "codelead", "board");
+  return {
+    dir,
+    newBoard: { name, person: person() },
+    addWorkspace: { name, project: { name: projectName, folder } },
+    addAgents: agents,
+    writeText: agents.map((agent) => ({ folder, agent })),
+    launcher: input.launcher === true
+  };
+}
+
+function preview(build: () => Change): Preview {
+  try {
+    const described = describeChange(setup(), build());
+    return { ...described, problems: described.problems.map(homeWords) };
+  } catch (error) {
+    return { items: [], problems: [homeWords(message(error))] };
   }
 }
 
-/** The last board opened, when it is still a board; one that is gone is forgotten without a word. */
-function lastBoard(): string | undefined {
-  for (const entry of recent.list()) {
-    if (checkBoardFolder(entry.dir).ok) return entry.dir;
-    recent.forget(entry.dir);
+async function apply(build: () => Change, messagesFor: (change: Change) => Array<{ folder: string; agent: string }>): Promise<Result> {
+  let change: Change;
+  try {
+    change = build();
+  } catch (error) {
+    return { ok: false, done: [], failed: [message(error)], messages: [] };
   }
-  return undefined;
+  const applied = applyChange(setup(), change);
+  const ok = applied.done.length > 0 || applied.failed.length === 0;
+  const result: Result = { ok, id: change.dir, done: applied.done.map(homeWords), failed: applied.failed.map(homeWords), messages: ok ? firstMessages(setup(), change.dir, messagesFor(change)) : [] };
+  if (change.launcher) result.launcher = await launcherInfo();
+  refreshMenus();
+  return result;
 }
+
+const plain = (done: string[] = [], failed: string[] = []): Result => ({ ok: failed.length === 0, done, failed, messages: [] });
+
+function details(workspace: Workspace): WorkspaceDetails {
+  const checked = checkBoardFolder(workspace.dir);
+  if (!checked.ok) throw new Refusal(checked.reason);
+  const ctx = boardContext({ dir: checked.dir });
+  const { config } = readBoardConfig(ctx.dir);
+  const agents = config.participants.filter((entry) => entry.kind === "agent");
+  const workspaceFolder = workspaceOf(ctx.root, config);
+  const projects: ProjectDetails[] = workspace.projects.map((project, index) => {
+    const holdsBoard = index === 0;
+    return {
+      name: project.name,
+      folder: project.folder,
+      folderShown: shown(project.folder),
+      holdsBoard,
+      missing: !fs.existsSync(project.folder),
+      citable: realOf(path.join(workspaceFolder, project.name)) === realOf(project.folder),
+      agents: agents.flatMap((participant) => {
+        const agent = agentOf(participant.id);
+        if (!agent) return [];
+        const file = blockFileOf(agent);
+        const there = file !== undefined && hasBlock(readText(realFile(path.join(project.folder, file))));
+        return [
+          {
+            id: agent.id,
+            name: agent.name,
+            text: file === undefined ? ("none" as const) : there ? ("present" as const) : ("missing" as const),
+            ...(file ? { file } : {}),
+            message: agent.first({ workspace: config.name, project: project.name, holdsBoard, boardDir: workspace.dir })
+          }
+        ];
+      })
+    };
+  });
+  return {
+    id: workspace.dir,
+    name: config.name,
+    boardShown: shown(checked.dir),
+    person: personName(config.participants),
+    workspaceFolderShown: shown(workspaceFolder),
+    agents: agents.map((entry) => ({ id: entry.id, name: entry.name, known: agentOf(entry.id) !== undefined })),
+    addable: AGENTS.filter((agent) => !agents.some((entry) => entry.id === agent.id)).map((agent) => ({ id: agent.id, name: agent.name, does: agent.does })),
+    projects
+  };
+}
+
+function personName(participants: Participant[]): string {
+  const found = participants.find((entry) => entry.kind === "person");
+  return found ? `${found.name} (${found.id})` : "nobody";
+}
+
+/** Each method of the contract (shellContract.ts); its arguments come from the page, so each is checked here. */
+const methods: Record<MethodName, (...args: unknown[]) => unknown> = {
+  ready: () => {
+    shellReady = true;
+    const requests = pendingRequests.splice(0);
+    return { state: shellState(), requests };
+  },
+  open: (id) => {
+    const workspace = workspaceNamed(id);
+    return openWorkspace(workspace.dir);
+  },
+  openOnBoard: (id, project) => {
+    const workspace = workspaceNamed(id);
+    const name = text(project, "The project");
+    if (!workspace.projects.some((entry) => entry.name === name)) throw new Refusal("That project is not in this workspace.");
+    return openWorkspace(workspace.dir, name);
+  },
+  chooseFolder: async () => {
+    const start = store.list()[0]?.projects[0]?.folder;
+    const folder = await outside.chooseFolder(window, start ? path.dirname(start) : undefined);
+    if (folder === undefined) return null;
+    const resolved = path.resolve(folder);
+    knownFolders.add(resolved);
+    const info = folderInfo(resolved);
+    knownFolders.add(info.folder);
+    return info;
+  },
+  previewWorkspace: (input) => preview(() => workspaceChange(input as NewWorkspaceInput)),
+  createWorkspace: async (input) => {
+    const result = await apply(
+      () => workspaceChange(input as NewWorkspaceInput),
+      (change) => (change.writeText ?? []).map((entry) => ({ folder: entry.folder, agent: entry.agent }))
+    );
+    if (result.ok && result.id) {
+      waiting.delete(keyOf(result.id));
+      void openWorkspace(result.id);
+    }
+    return result;
+  },
+  details: (id) => {
+    try {
+      return details(workspaceNamed(id));
+    } catch (error) {
+      return { problem: message(error) };
+    }
+  },
+  rename: (id, value) => {
+    const workspace = workspaceNamed(id);
+    const name = cleanName(value);
+    const done: string[] = [];
+    const failed: string[] = [];
+    try {
+      if (renameBoard(boardContext({ dir: workspace.dir }), name)) done.push(`board.json: the workspace is called ${name}.`);
+      store.rename(workspace.dir, name);
+    } catch (error) {
+      return plain([], [message(error)]);
+    }
+    // The agents' notes name the workspace: each one there is written again with the new name.
+    const config = readBoardConfig(workspace.dir).config;
+    workspace.projects.forEach((project, index) => {
+      for (const participant of config.participants) {
+        const agent = agentOf(participant.id);
+        const file = agent ? blockFileOf(agent) : undefined;
+        if (!agent || file === undefined) continue;
+        const target = path.join(project.folder, file);
+        try {
+          if (!hasBlock(readText(realFile(target)))) continue;
+          if (writeBlock(target, blockText({ id: agent.id, workspace: name, project: project.name, holdsBoard: index === 0, codeleadGuide: guideNamesCodelead(workspace.dir) })) !== "same") done.push(`${shown(target)}: the note names the new name.`);
+        } catch (error) {
+          failed.push(`${shown(target)}: ${message(error)}`);
+        }
+      }
+    });
+    if (board && sameFolder(board.dir, workspace.dir)) {
+      board.name = name;
+      if (trayState.kind !== "none") trayState = { ...trayState, name };
+    }
+    refreshMenus();
+    return plain(done, failed);
+  },
+  reveal: (folder) => {
+    const target = text(folder, "The folder");
+    if (!store.list().some((workspace) => sameFolder(workspace.dir, target) || workspace.projects.some((project) => sameFolder(project.folder, target)))) throw new Refusal("That folder is not one of the app's.");
+    outside.reveal(target);
+  },
+  previewProject: (id, folder, name) => preview(() => projectChange(workspaceNamed(id), folder, name)),
+  addProject: (id, folder, name) => {
+    const workspace = workspaceNamed(id);
+    return apply(
+      () => projectChange(workspace, folder, name),
+      (change) => agentsOfBoard(workspace).map((agent) => ({ folder: change.addProject!.folder, agent }))
+    );
+  },
+  removeProject: (id, folder) => {
+    const workspace = workspaceNamed(id);
+    try {
+      store.removeProject(workspace.dir, projectFolder(workspace, folder));
+    } catch (error) {
+      if (error instanceof StoreRefusal || error instanceof Refusal) return plain([], [error.message]);
+      throw error;
+    }
+    refreshMenus();
+    return plain(["The project left the workspace's list. Its folder and its files stay as they are."]);
+  },
+  previewAgent: (id, agent) => preview(() => agentChange(workspaceNamed(id), agent)),
+  addAgent: (id, agent) => {
+    const workspace = workspaceNamed(id);
+    return apply(
+      () => agentChange(workspace, agent),
+      (change) => workspace.projects.map((project) => ({ folder: project.folder, agent: change.addAgents![0]! }))
+    );
+  },
+  previewRemoveAgent: (id, agent) => preview(() => agentRemoval(workspaceNamed(id), agent)),
+  removeAgent: (id, agent) => apply(() => agentRemoval(workspaceNamed(id), agent), () => []),
+  previewText: (id, folder, agent, on) => preview(() => textChange(workspaceNamed(id), folder, agent, on === true)),
+  setText: (id, folder, agent, on) =>
+    apply(
+      () => textChange(workspaceNamed(id), folder, agent, on === true),
+      (change) => change.writeText ?? []
+    ),
+  forget: async (id) => {
+    const workspace = workspaceNamed(id);
+    if (board && sameFolder(board.dir, workspace.dir)) {
+      await closeBoard();
+      setContent({ kind: "choose" });
+    }
+    if (selected && sameFolder(selected, workspace.dir)) {
+      selected = board?.dir;
+      setContent(board ? { kind: "board" } : { kind: "choose" });
+    }
+    store.forget(workspace.dir);
+    waiting.delete(keyOf(workspace.dir));
+    refreshMenus();
+    return plain([`${workspace.name} left the list. Its board and every file of its projects stay as they are.`]);
+  },
+  copy: (value) => outside.copy(text(value, "The text")),
+  launcher: () => launcherInfo(),
+  installLauncher: () => apply(() => ({ dir: board?.dir ?? store.list()[0]?.dir ?? HOME, launcher: true }), () => []),
+  cover: (value) => {
+    covered = value === true;
+    layout();
+  },
+  collapse: (value) => setCollapsed(value === true)
+};
+
+function agentsOfBoard(workspace: Workspace): string[] {
+  try {
+    return readBoardConfig(workspace.dir)
+      .config.participants.filter((entry) => entry.kind === "agent" && agentOf(entry.id) !== undefined)
+      .map((entry) => entry.id);
+  } catch {
+    return [];
+  }
+}
+
+function projectChange(workspace: Workspace, folderValue: unknown, nameValue: unknown): Change {
+  const folder = givenFolder(folderValue);
+  const name = text(nameValue, "The project's name").trim();
+  const problem = store.projectProblem(workspace.dir, { name, folder });
+  if (problem) throw new Refusal(problem);
+  return { dir: workspace.dir, addProject: { name, folder }, writeText: agentsOfBoard(workspace).map((agent) => ({ folder, agent })) };
+}
+
+function agentChange(workspace: Workspace, agentValue: unknown): Change {
+  const agent = knownAgent(agentValue);
+  return { dir: workspace.dir, addAgents: [agent], writeText: workspace.projects.map((project) => ({ folder: project.folder, agent })) };
+}
+
+function agentRemoval(workspace: Workspace, agentValue: unknown): Change {
+  const agent = knownAgent(agentValue);
+  return { dir: workspace.dir, removeAgent: agent, removeText: workspace.projects.map((project) => ({ folder: project.folder, agent })) };
+}
+
+function textChange(workspace: Workspace, folderValue: unknown, agentValue: unknown, on: boolean): Change {
+  const folder = projectFolder(workspace, folderValue);
+  const agent = knownAgent(agentValue);
+  return on ? { dir: workspace.dir, addAgents: [agent], writeText: [{ folder, agent }] } : { dir: workspace.dir, removeText: [{ folder, agent }] };
+}
+
+function fromShell(event: IpcMainInvokeEvent): boolean {
+  if (!window || event.sender !== window.webContents) return false;
+  try {
+    const url = new URL(event.senderFrame?.url ?? "");
+    return url.protocol === `${SHELL_SCHEME}:` && url.host === "shell";
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.handle(CALL, async (event, method: unknown, ...args: unknown[]) => {
+  if (!fromShell(event)) throw new Error("Refused: only the app's own page may call.");
+  if (typeof method !== "string" || !Object.prototype.hasOwnProperty.call(methods, method)) throw new Error(`Refused: there is no method ${String(method)}.`);
+  try {
+    return await (methods[method as MethodName] as (...rest: unknown[]) => unknown)(...args);
+  } catch (error) {
+    if (error instanceof Refusal) return { ok: false, done: [], failed: [error.message], messages: [], items: [], problems: [error.message] };
+    log(`Pinboard: ${method}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+    return { ok: false, done: [], failed: [homeWords(message(error))], messages: [], items: [], problems: [homeWords(message(error))] };
+  }
+});
 
 // ---------------------------------------------------------------------------------------------
 // Start and quit
 
-/** True once the first board is open (or the first dialog answered): macOS's `activate` comes at launch too. */
+/** True once the first workspace is open (or the list shown): macOS's `activate` comes at launch too. */
 let started = false;
 
 async function start(requested: string | undefined): Promise<void> {
-  recent = new RecentBoards(app.getPath("userData"));
-  harden(session.defaultSession);
+  store = new WorkspaceStore(app.getPath("userData"));
+  collapsed = readAppState().collapsed === true;
+  harden(session.defaultSession, (url) => requestAllowed(url, currentOrigin()));
+  shellSession = setUpShellSession();
   // Packed, the Dock shows the bundle's own icon (assets/icon.icns); from the sources it would show Electron's.
   const dockIcon = MAC && !app.isPackaged ? appIcon() : undefined;
   if (dockIcon) app.dock?.setIcon(dockIcon);
   tray = new Tray(MAC ? iconOf("template", 16) : iconOf("color", 16));
-  if (!MAC) tray.on("click", () => (board ? showWindow() : void chooseBoard()));
+  if (!MAC) tray.on("click", showWindow);
   refreshMenus();
+  createWindow();
+  nativeTheme.on("updated", () => {
+    window?.setBackgroundColor(darkGround());
+    boardView?.setBackgroundColor(darkGround());
+  });
   try {
-    if (requested !== undefined && (await openBoard(requested))) return;
-    const last = requested === undefined ? lastBoard() : undefined;
-    if (last !== undefined && (await openBoard(last))) return;
-    // Nothing to show and the person cancelled the dialog: the app ends rather than wait unseen.
-    if (!(await chooseBoard()) && !board) app.quit();
+    if (requested !== undefined) await openFolder(requested);
+    else {
+      const list = store.list();
+      const order = [...store.recent(list.length), ...list.filter((workspace) => workspace.opened === undefined)];
+      const last = order.find((workspace) => checkBoardFolder(workspace.dir).ok);
+      if (last) await openWorkspace(last.dir);
+      else setContent({ kind: "choose" });
+    }
   } finally {
     started = true;
+    refreshClosed();
   }
 }
 
 if (TEST) {
   (globalThis as Record<string, unknown>).__pinboardDesktop = {
     tray: () => ({ ...shownWords, menu: tray ? trayMenu(shownWords).items.map((item) => item.label) : [] }),
-    board: () => (board ? { dir: board.session.dir, url: board.session.url, name: board.name } : null),
+    board: () => (board ? { dir: board.dir, url: board.session.url, name: board.name } : null),
     recorded: () => JSON.parse(JSON.stringify(recorded)) as typeof recorded,
-    /** The answer to the questions from now on: true picks the first button (Create the Board), false Cancel. */
-    answer: (yes: boolean) => {
-      testAnswer = yes;
+    /** The folder the next folder dialog answers with (null: Cancel). */
+    answerFolder: (folder: string | null) => {
+      testFolders.push(folder);
     },
+    workspaces: () => JSON.parse(JSON.stringify(store.list())) as Workspace[],
+    shellState: () => JSON.parse(JSON.stringify(shellState())) as ShellState,
+    boardShown: () => (boardView ? { visible: boardView.getVisible(), bounds: boardView.getBounds() } : null),
+    /** The board's view as a PNG, for the test's pictures of the whole window. */
+    capture: async () => (boardView && boardView.getVisible() ? (await boardView.webContents.capturePage()).toPNG().toString("base64") : null),
     appIcon: () => {
       const icon = appIcon();
       return icon ? icon.getSize() : null;
     },
-    preferences: () => ({ ...PREFERENCES })
+    preferences: () => ({ ...PREFERENCES }),
+    applicationMenu: () => Menu.getApplicationMenu()?.items.map((item) => ({ label: item.label, items: item.submenu?.items.map((entry) => entry.label) ?? [] })) ?? []
   };
 }
 
@@ -542,16 +1208,16 @@ if (!app.requestSingleInstanceLock({ folder: requested ?? null })) {
     const sent = (additionalData as { folder?: unknown } | null)?.folder;
     const folder = typeof sent === "string" ? sent : folderFromArgv(argv, process.defaultApp === true, workingDirectory);
     void (async () => {
-      if (folder !== undefined && (await openBoard(folder))) return;
-      if (board) showWindow();
-      else if (folder === undefined) await chooseBoard();
+      if (folder !== undefined) await openFolder(folder);
+      else showWindow();
     })();
   });
-  app.on("web-contents-created", (_event, contents) => guard(contents));
+  app.on("web-contents-created", (_event, contents) => {
+    if (shellSession && contents.session === shellSession) guardShell(contents);
+    else guardBoard(contents);
+  });
   app.on("activate", () => {
-    if (!started) return;
-    if (board) showWindow();
-    else void chooseBoard();
+    if (started) showWindow();
   });
   // The window hides rather than closes; at Quit every window closes and the app ends here.
   app.on("window-all-closed", () => {
@@ -566,7 +1232,7 @@ if (!app.requestSingleInstanceLock({ folder: requested ?? null })) {
         if (window) keepWindowPlace(window);
         await closeBoard();
       } catch (error) {
-        log(`Pinboard: stopping the board's server: ${error instanceof Error ? error.message : String(error)}`);
+        log(`Pinboard: stopping the board's server: ${message(error)}`);
       } finally {
         stopped = true;
         tray?.destroy();
