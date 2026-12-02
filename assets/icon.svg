@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Candidate a: bold white square brackets holding a small board: three columns of cards, one card in the accent. -->
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b1730"/>
+      <stop offset="1" stop-color="#050b17"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#1e5eff"/>
+      <stop offset="1" stop-color="#4fd0ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+  <!-- The ground: the macOS icon grid's rounded square, 824 wide on the 1024 canvas. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#ground)" filter="url(#shadow)"/>
+  <!-- The brackets. -->
+  <g fill="none" stroke="#f4f7fb" stroke-width="80" stroke-linejoin="miter">
+    <path d="M 356 256 H 252 V 768 H 356"/>
+    <path d="M 668 256 H 772 V 768 H 668"/>
+  </g>
+  <!-- The board's three columns. -->
+  <g fill="#f4f7fb" fill-opacity="0.12">
+    <rect x="318" y="318" width="116" height="388" rx="26"/>
+    <rect x="454" y="318" width="116" height="388" rx="26"/>
+    <rect x="590" y="318" width="116" height="388" rx="26"/>
+  </g>
+  <!-- Their cards: three, two and one; the card in the accent is at the top of the middle column. -->
+  <g fill="#f4f7fb" fill-opacity="0.6">
+    <rect x="330" y="330" width="92" height="84" rx="16"/>
+    <rect x="330" y="430" width="92" height="84" rx="16"/>
+    <rect x="330" y="530" width="92" height="84" rx="16"/>
+    <rect x="466" y="430" width="92" height="84" rx="16"/>
+    <rect x="602" y="330" width="92" height="84" rx="16"/>
+  </g>
+  <rect x="466" y="330" width="92" height="84" rx="16" fill="url(#accent)"/>
+</svg>

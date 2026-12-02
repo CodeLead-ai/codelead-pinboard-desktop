@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Candidate c: no brackets; a white card, slightly turned, held by a pin in the accent, with a second card behind it. -->
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b1730"/>
+      <stop offset="1" stop-color="#050b17"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#1e5eff"/>
+      <stop offset="1" stop-color="#4fd0ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.3"/>
+    </filter>
+    <filter id="lift" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="10" flood-color="#050b17" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#ground)" filter="url(#shadow)"/>
+  <rect x="-200" y="-236" width="400" height="472" rx="48" fill="#f4f7fb" fill-opacity="0.32" transform="translate(568 548) rotate(9)"/>
+  <g transform="translate(486 540) rotate(-6)">
+    <rect x="-200" y="-236" width="400" height="472" rx="48" fill="#f4f7fb" filter="url(#lift)"/>
+    <g fill="#0b1730" fill-opacity="0.16">
+      <rect x="-128" y="-40" width="256" height="44" rx="22"/>
+      <rect x="-128" y="44" width="176" height="44" rx="22"/>
+    </g>
+    <circle cx="0" cy="-160" r="66" fill="url(#accent)" filter="url(#lift)"/>
+  </g>
+</svg>

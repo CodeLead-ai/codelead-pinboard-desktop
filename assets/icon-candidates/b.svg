@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Candidate b: bold white square brackets holding one push-pin in the accent. -->
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b1730"/>
+      <stop offset="1" stop-color="#050b17"/>
+    </linearGradient>
+    <!-- In the pin's own coordinates: from the needle's tip (bottom left once turned) to the cap (top right). -->
+    <linearGradient id="accent" gradientUnits="userSpaceOnUse" x1="0" y1="236" x2="0" y2="-236">
+      <stop offset="0" stop-color="#1e5eff"/>
+      <stop offset="1" stop-color="#4fd0ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#ground)" filter="url(#shadow)"/>
+  <g fill="none" stroke="#f4f7fb" stroke-width="80" stroke-linejoin="miter">
+    <path d="M 356 256 H 252 V 768 H 356"/>
+    <path d="M 668 256 H 772 V 768 H 668"/>
+  </g>
+  <g transform="translate(518 506) rotate(35) scale(0.8)" fill="url(#accent)">
+    <rect x="-100" y="-236" width="200" height="72" rx="36"/>
+    <path d="M -58 -150 H 58 L 76 -52 H -76 Z"/>
+    <rect x="-134" y="-62" width="268" height="68" rx="34"/>
+    <path d="M -26 18 H 26 L 0 236 Z"/>
+  </g>
+</svg>

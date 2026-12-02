@@ -1,0 +1,33 @@
+{
+  "name": "pinboard-desktop",
+  "productName": "Pinboard",
+  "version": "0.1.0",
+  "description": "Pinboard's desktop app: a board's page in a window of its own, and what waits on the person in the menu bar or the tray.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "build/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/build.mjs && node scripts/start.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "npm run typecheck && npm run build && vitest run",
+    "pack": "node scripts/build.mjs && node scripts/pack.mjs",
+    "icons": "node scripts/icons.mjs"
+  },
+  "dependencies": {
+    "@codelead/pinboard": "github:CodeLead-ai/codelead-pinboard#db786659d5d530f695698982189905c5456d9dfd"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.0",
+    "@types/node": "^22.10.2",
+    "electron": "45.4.1",
+    "esbuild": "0.28.2",
+    "playwright": "~1.61.1",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

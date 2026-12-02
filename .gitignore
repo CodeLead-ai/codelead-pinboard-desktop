@@ -1,0 +1,10 @@
+node_modules/
+# The app's build (scripts/build.mjs): the bundled main process, a copy of the package's built page and the icon.
+build/
+# The packed app (npm run pack).
+out/
+# What systems and tools leave behind.
+.DS_Store
+npm-debug.log*
+*.tmp
+# The icon files made by `npm run icons` (assets/icon.png, .icns, .ico and the candidates' previews) are kept in git on purpose.

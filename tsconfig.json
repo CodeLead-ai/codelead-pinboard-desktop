@@ -1,0 +1,20 @@
+{
+  // The typecheck of the app (`npm run typecheck`): its main process and its tests. The build is
+  // scripts/build.mjs (esbuild), which bundles src/main.ts with the parts of the Pinboard package it
+  // uses (@codelead/pinboard/core and /server, from node_modules) into build/main.js.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    // DOM: the end-to-end test's code that runs in the page (page.evaluate).
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "noUncheckedIndexedAccess": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
+}
