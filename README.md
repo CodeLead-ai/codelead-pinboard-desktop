@@ -30,8 +30,11 @@ npm install
 npm start -- ~/projects/my-app
 ```
 
-- `npm install` fetches everything, Electron included. It also fetches the Pinboard package at the
-  commit `package.json` names and builds it (the package's own `prepare` script).
+- `npm install` fetches the app's tools, and the Pinboard package at the commit `package.json`
+  names. npm builds that package as it installs it (the package's own `prepare` script). SSH keys
+  for GitHub are not needed.
+- Electron's program itself is downloaded the first time a command needs it (`npm start`,
+  `npm test`, `npm run icons`). That command then prints `Downloading Electron binary...` first.
 - `npm start -- <folder>` builds the app, then opens it on that folder. Give it the board folder
   itself (`~/projects/my-app/docs/codelead/board`) or the project that holds one
   (`~/projects/my-app`). A relative folder is read from where you typed the command.
@@ -101,6 +104,8 @@ Board created in docs/codelead/board: board.json, AGENTS.md, events.jsonl, .giti
 Participants: robin (person), claude (agent). Agents read docs/codelead/board/AGENTS.md.
 ```
 
+It then prints the paragraph to give your agent (see "How a coding agent takes part").
+
 Its options (`npx pinboard init --help`):
 
 - `--name <name>`: the board's name (default: `<repository>-workspace`);
@@ -109,7 +114,8 @@ Its options (`npx pinboard init --help`):
 - `--board <dir>`: the board folder (default: `docs/codelead/board` of the repository you are in);
 - `--json`: print JSON.
 
-Unlike the app, `pinboard init` puts the board at the root of the git repository you are in.
+Unlike the app, `pinboard init` puts the board at the root of the git repository you are in (in
+the current folder when it is in no repository).
 
 ## What the app does
 
@@ -125,8 +131,8 @@ Unlike the app, `pinboard init` puts the board at the root of the git repository
   that question and no board is open, the app quits.
 - **A folder with no board.** The app offers to create one there (see above).
 - **A folder that cannot be opened** is refused, with the reason: there is no folder there, its
-  `board.json` cannot be read, or the board has no person. The app then shows the board it showed
-  before.
+  `board.json` cannot be read, or the board has no person. The app keeps showing the board it
+  showed before; with none open, it asks for another folder.
 - **The menu bar (macOS).** A small icon, and beside it what waits on you, for example
   `2 for you · 1 to decide`. Nothing beside the icon when nothing waits; `!` when the board cannot
   be read. "For you" counts the cards addressed to you (the "@you" on the page). "To decide"
@@ -155,7 +161,8 @@ Unlike the app, `pinboard init` puts the board at the root of the git repository
   board's server and ends the app.
 - **One app at a time.** Starting the app again does not open a second one. The running app shows
   its window, with the folder you gave the second start.
-- **Links.** A web or mail link opens in your browser. A link to a card's file opens in VS Code.
+- **Links.** A web or mail link opens in your browser. A link to a card's file opens in VS Code
+  (it is a `vscode://file/…` link: the system hands it to VS Code when VS Code is installed).
   The window itself never leaves the board; any other kind of link does nothing.
 - **Only this computer.** The board's server listens on 127.0.0.1 only. The window may reach that
   server and nothing else: every other network request is blocked. The page gets no permissions
@@ -207,7 +214,8 @@ The full guide is the package's README:
   start of the session and whenever asked.
   ```
 
-- **The `pinboard` commands** come with the Pinboard package. Install it in the project, once:
+- **The `pinboard` commands** come with the Pinboard package. Install it in the project, once (npm
+  adds it to the project's `package.json`):
 
   ```sh
   cd ~/projects/my-app
@@ -218,14 +226,15 @@ The full guide is the package's README:
   The commands (`npx pinboard --help`): `init`, `check`, `list`, `show`, `new`, `reply`, `move`,
   `set`, `take`, `renew`, `release`, `archive`, `unarchive`, `validate`, `add-ready`, `import`,
   `tidy`, `schedules`, `serve`. The agent runs them; you work on the page. For example, an agent
-  asks a question:
+  asks you a question:
 
   ```
-  $ npx pinboard new --type question --title "Which port should the dev server use?" --as claude
+  $ npx pinboard new --type question --title "Which port should the dev server use?" --body "@robin 3000 or 5173?" --as claude
   Created #1 (question) in Inbox: Which port should the dev server use?
+  docs/codelead/board/items/0001-which-port-should-the-dev-server-use.md
   ```
 
-  The card appears on the page, and the app's counts follow.
+  The card appears on the page with "@you", and the menu bar says `1 for you`.
 - More: the package's [Installing](https://github.com/CodeLead-ai/codelead-pinboard#installing)
   and [The commands](https://github.com/CodeLead-ai/codelead-pinboard#the-commands).
 
