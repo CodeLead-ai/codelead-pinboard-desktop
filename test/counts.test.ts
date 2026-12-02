@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { boardContext, createCard, createCards, initBoard, updateCard, type BoardContext } from "@codelead/pinboard/core";
+import { boardContext, createCard, createCards, initBoard, updateCard, waitsForDecision, type BoardContext } from "@codelead/pinboard/core";
 import { pageLocation, type BoardPayload, type CardSummary, type NotificationsPayload } from "@codelead/pinboard/server";
 import { startBoardSession, type BoardSession } from "../src/boardSession.js";
 import { BoardWatch, readCounts, type WatchResult } from "../src/boardWatch.js";
@@ -50,6 +50,14 @@ describe("the two counts, by the page's own rules", () => {
 
   it("counts the cards whose tile shows @you (on the board, not archived), and the decisions that wait (not decided, not done, not archived)", () => {
     expect(trayCounts(board, notes)).toEqual({ addressed: 2, decisions: 1 });
+  });
+
+  it("counts the decisions by the package's own rule (waitsForDecision of @codelead/pinboard/core), the app keeping no copy of it", () => {
+    const waiting = board.cards.filter((card) => waitsForDecision(card, board)).map((card) => card.id);
+    expect(waiting).toEqual([1]);
+    expect(trayCounts(board, notes).decisions).toBe(waiting.length);
+    expect(fs.readFileSync(new URL("../src/counts.ts", import.meta.url), "utf8")).toMatch(/import \{ waitsForDecision \} from "@codelead\/pinboard\/core"/);
+    expect(fs.existsSync(new URL("../src/pageRules.ts", import.meta.url))).toBe(false);
   });
 });
 

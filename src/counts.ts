@@ -1,5 +1,5 @@
+import { waitsForDecision } from "@codelead/pinboard/core";
 import type { BoardPayload, NotificationsPayload } from "@codelead/pinboard/server";
-import { waitsForDecision } from "./pageRules.js";
 
 /**
  * The two numbers of the menu bar (macOS) or the tray (Windows), from the two answers the page itself
@@ -9,8 +9,9 @@ import { waitsForDecision } from "./pageRules.js";
  * - **addressed**: the cards whose tile shows "@you", those of the notifications' `addressedByCard`
  *   (the core's check for the person: what is unseen and mentions them) that are on the board and
  *   not archived;
- * - **decisions**: the decision cards that wait on the person, by the page's own `waitsForDecision`
- *   (not decided, not in the board's last column, not archived; pageRules.ts holds the app's copy).
+ * - **decisions**: the decision cards that wait on the person, by the package's own `waitsForDecision`
+ *   (@codelead/pinboard/core, the rule the page marks a tile by: not decided, not in the board's last
+ *   column, not archived).
  *
  * Both count the whole board, as the page shows it with "All projects" picked.
  */
