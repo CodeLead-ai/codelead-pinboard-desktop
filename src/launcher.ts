@@ -9,7 +9,9 @@ import path from "node:path";
  * the sources, this repository's Electron. It also tells that command where the app keeps its list of
  * workspaces, so that `pinboard` finds the board from any project of a workspace (boardLookup.ts).
  *
- * - macOS and Linux: `~/.local/bin/pinboard`, a shell script (the folder is made when missing).
+ * - macOS and Linux: a shell script named `pinboard`, in a folder the terminal already searches when
+ *   there is a good one, else in `~/.local/bin` with a line added to the shell's settings file
+ *   (commandPlace.ts chooses; `launcherPlace` is that fallback).
  * - Windows: `%LOCALAPPDATA%\Pinboard\bin\pinboard.cmd`.
  *
  * The app knows its own launcher by the marker line, and never writes over a `pinboard` without it.
@@ -72,6 +74,37 @@ export function isOurs(text: string): boolean {
     .some((line) => line.trim() === `# ${LAUNCHER_MARKER}` || line.trim().toLowerCase() === `rem ${LAUNCHER_MARKER}`);
 }
 
+/** A sh word in single quotes, as `sh` writes it (`'\''` for a quote inside). */
+const SH_WORD = "'((?:[^']|'\\\\'')*)'";
+const unSh = (word: string): string => word.replace(/'\\''/g, "'");
+
+/**
+ * What a launcher of the app runs, read back from its text (the inverse of `launcherText`), or
+ * undefined when the text is not one the app writes in this form.
+ */
+export function launcherTargetOf(text: string, platform: NodeJS.Platform): LauncherTarget | undefined {
+  if (!isOurs(text)) return undefined;
+  if (platform === "win32") {
+    const lines = text.split(/\r?\n/);
+    const store = lines.map((line) => /^set "PINBOARD_DESKTOP_WORKSPACES=(.*)"$/.exec(line.trim())).find(Boolean)?.[1];
+    const run = lines.map((line) => /^"([^"]*)" "([^"]*)" %\*$/.exec(line.trim())).find(Boolean);
+    if (store === undefined || !run) return undefined;
+    const unCmd = (word: string): string => word.replace(/%%/g, "%");
+    return { runtime: unCmd(run[1]!), cli: unCmd(run[2]!), workspaces: unCmd(store) };
+  }
+  const pattern = new RegExp(`^PINBOARD_DESKTOP_WORKSPACES=${SH_WORD} ELECTRON_RUN_AS_NODE=1 exec ${SH_WORD} ${SH_WORD} "\\$@"$`);
+  for (const line of text.split(/\r?\n/)) {
+    const found = pattern.exec(line.trim());
+    if (found) return { runtime: unSh(found[2]!), cli: unSh(found[3]!), workspaces: unSh(found[1]!) };
+  }
+  return undefined;
+}
+
+/** Whether a launcher's target is a packed app (its command in the app's resources, pinboard-cli/cli.js) rather than a checkout of the sources (build/cli.js). */
+export function isPackedTarget(target: LauncherTarget): boolean {
+  return /[\\/]pinboard-cli[\\/]cli\.js$/i.test(target.cli);
+}
+
 /** What is at the launcher's place: nothing, the app's own (as it would write it now, or for another copy of the app), or another program's. */
 export type LauncherState = { kind: "missing" } | { kind: "ours"; current: boolean } | { kind: "foreign" };
 
@@ -101,21 +134,26 @@ export function installLauncher(place: LauncherPlace, text: string, platform: No
   return state.kind === "missing" ? "installed" : "updated";
 }
 
-function same(left: string, right: string, platform: NodeJS.Platform): boolean {
+/** Whether two paths name the same place (without following links; macOS and Windows ignore case). */
+export function samePath(left: string, right: string, platform: NodeJS.Platform): boolean {
   const a = path.resolve(left).replace(/[\\/]+$/, "");
   const b = path.resolve(right).replace(/[\\/]+$/, "");
   return platform === "win32" || platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
-/** Whether a folder is on a PATH (the PATH's own `~` and `$HOME` read as the home folder). */
-export function onPath(dir: string, pathValue: string | undefined, platform: NodeJS.Platform, home: string): boolean {
-  if (!pathValue) return false;
+/** The folders of a PATH, in order (its own `~` and `$HOME` read as the home folder). */
+export function pathEntries(pathValue: string | undefined, platform: NodeJS.Platform, home: string): string[] {
+  if (!pathValue) return [];
   const separator = platform === "win32" ? ";" : ":";
   return pathValue
     .split(separator)
     .filter((entry) => entry.trim() !== "")
-    .map((entry) => entry.replace(/^~(?=$|[\\/])/, home).replace(/^\$HOME(?=$|[\\/])/, home).replace(/^%USERPROFILE%/i, home))
-    .some((entry) => same(entry, dir, platform));
+    .map((entry) => entry.replace(/^~(?=$|[\\/])/, home).replace(/^\$HOME(?=$|[\\/])/, home).replace(/^%USERPROFILE%/i, home));
+}
+
+/** Whether a folder is on a PATH (the PATH's own `~` and `$HOME` read as the home folder). */
+export function onPath(dir: string, pathValue: string | undefined, platform: NodeJS.Platform, home: string): boolean {
+  return pathEntries(pathValue, platform, home).some((entry) => samePath(entry, dir, platform));
 }
 
 /** The one line that puts the launcher's folder on the PATH, and where it goes, for the person's shell. */

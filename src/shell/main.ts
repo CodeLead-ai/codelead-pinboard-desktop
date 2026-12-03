@@ -1,5 +1,5 @@
 import type { FirstMessage } from "../agents.js";
-import type { Bridge, Content, FolderInfo, LauncherInfo, ProjectDetails, Result, ShellRequest, ShellState, WorkspaceDetails, WorkspaceRow } from "../shellContract.js";
+import type { Bridge, CommandPlanShown, Content, FolderInfo, LauncherInfo, ProjectDetails, Result, ShellRequest, ShellState, WorkspaceDetails, WorkspaceRow } from "../shellContract.js";
 import type { Preview, PreviewItem } from "../workspaceSetup.js";
 
 /**
@@ -406,22 +406,54 @@ function previewItem(item: PreviewItem, launcherToggle?: { checked: boolean; onC
       return h("div", { class: "pd-note pd-note-plain" }, icon("info"), h("div", {}, item.text));
     case "launcher": {
       const words = "Your agents run it to read and write the board. It runs with this app: no npm, nothing else to install.";
-      if (item.state === "foreign") return h("section", { class: "pd-card" }, h("h3", { class: "pd-card-title" }, "The pinboard command"), h("p", { class: "pd-muted pd-small" }, `A pinboard that is not Pinboard's is in ${item.fileShown}. It stays as it is.`));
-      if (item.current) return h("section", { class: "pd-card" }, h("h3", { class: "pd-card-title" }, "The pinboard command"), h("p", { class: "pd-muted pd-small" }, `Installed already, in ${item.fileShown}.`));
+      const plan = item.plan;
+      if (item.state === "foreign")
+        return h("section", { class: "pd-card", "data-preview": "launcher", "data-how": "foreign" }, h("h3", { class: "pd-card-title" }, "The pinboard command"), h("p", { class: "pd-muted pd-small" }, `A pinboard that is not Pinboard's is in ${item.foreignShown ?? plan.fileShown}. It stays as it is, so Pinboard does not install its own there.`));
+      if (item.current) return h("section", { class: "pd-card", "data-preview": "launcher", "data-how": "current" }, h("h3", { class: "pd-card-title" }, "The pinboard command"), h("p", { class: "pd-muted pd-small" }, `Installed already, in ${plan.fileShown}.`));
+      const title = commandTitle(plan);
+      const more = plan.how === "advice" ? adviceWords(plan) : words;
       return h(
         "section",
-        { class: "pd-card", "data-preview": "launcher" },
+        { class: "pd-card", "data-preview": "launcher", "data-how": plan.how },
         launcherToggle
           ? h(
               "label",
               { class: "pd-check" },
               h("input", { type: "checkbox", id: "install-launcher", checked: launcherToggle.checked, onchange: (event: Event) => launcherToggle.onChange((event.target as HTMLInputElement).checked) }),
-              h("span", {}, h("span", { class: "pd-card-title" }, `Install the pinboard command, in ${item.fileShown}`), h("br"), h("span", { class: "pd-muted pd-small" }, words))
+              h("span", {}, h("span", { class: "pd-card-title", "data-command-title": "true" }, title), h("br"), h("span", { class: "pd-muted pd-small" }, more))
             )
-          : h("div", {}, h("h3", { class: "pd-card-title" }, `The pinboard command, in ${item.fileShown}`), h("p", { class: "pd-muted pd-small" }, words))
+          : h("div", {}, h("h3", { class: "pd-card-title", "data-command-title": "true" }, title), h("p", { class: "pd-muted pd-small" }, more)),
+        lineBlock(plan)
       );
     }
   }
+}
+
+/** What the command step says will happen, in one line: where it goes, and how terminals find it there. */
+function commandTitle(plan: CommandPlanShown): string {
+  if (plan.how === "path") return `The pinboard command, in ${plan.dirShown} (a folder your terminal already searches)`;
+  if (plan.how === "line" && plan.line) {
+    return plan.line.change === "same"
+      ? `The pinboard command, in ${plan.dirShown} (the line in ${plan.line.fileShown} that lets terminals find it is there already)`
+      : `The pinboard command, in ${plan.dirShown}, and one line added to ${plan.line.fileShown} so that terminals find it`;
+  }
+  return `The pinboard command, in ${plan.dirShown}`;
+}
+
+/** Why the app gives a line to copy instead of adding it, in words. */
+function adviceWords(plan: CommandPlanShown): string {
+  return `${plan.adviceReason ?? "Pinboard does not know your shell's settings file."} Once the command is installed, Pinboard shows you the line that lets terminals find it.`;
+}
+
+/** The lines the app adds to the shell's settings file, shown in full before they are written. */
+function lineBlock(plan: CommandPlanShown): Node | null {
+  if (plan.how !== "line" || !plan.line || plan.line.change === "same") return null;
+  return h(
+    "div",
+    { class: "pd-command-line", "data-command-line": "true" },
+    h("div", { class: "pd-write-head" }, h("span", { class: "pd-file" }, plan.line.fileShown), h("span", { class: `pd-tag ${plan.line.change === "create" ? "pd-tag-new" : ""}` }, blockWords(plan.line.change))),
+    h("pre", { class: "pd-block" }, plan.line.block)
+  );
 }
 
 function copyButton(textToCopy: string, id: string): HTMLElement {
@@ -454,8 +486,9 @@ function messagesView(messages: FirstMessage[], prefix: string): Node {
   );
 }
 
+/** The line to copy, only when Pinboard cannot add it itself (a shell it does not know, a settings file it may not write) and terminals do not find the command. */
 function pathView(info: LauncherInfo | undefined, id: string): Node | null {
-  if (!info || info.state !== "ours" || info.onPath === true || !info.advice) return null;
+  if (!info?.installed || info.installed.found === true || info.plan.how !== "advice" || !info.plan.advice) return null;
   return h(
     "div",
     { class: "pd-note", "data-path-advice": "true" },
@@ -463,9 +496,25 @@ function pathView(info: LauncherInfo | undefined, id: string): Node | null {
     h(
       "div",
       { style: undefined },
-      h("strong", {}, info.onPath === "unknown" ? `Check that a terminal finds pinboard.` : `One more step: a terminal does not find pinboard yet.`),
-      h("p", { class: "pd-small", style: undefined }, `${info.dirShown} is not on your PATH. ${info.advice.how}`),
-      h("div", { class: "pd-copy-row" }, h("pre", { class: "pd-message-text" }, info.advice.line), copyButton(info.advice.line, id))
+      h("strong", {}, info.installed.found === "unknown" ? `Check that a terminal finds pinboard.` : `One more step: a terminal does not find pinboard yet.`),
+      h("p", { class: "pd-small", style: undefined }, `${info.installed.dirShown} is not on your PATH. ${info.plan.adviceReason ? `${info.plan.adviceReason} ` : ""}${info.plan.advice.how}`),
+      h("div", { class: "pd-copy-row" }, h("pre", { class: "pd-message-text" }, info.plan.advice.line), copyButton(info.plan.advice.line, id))
+    )
+  );
+}
+
+/** After the app added its line: the one thing still true for terminals and agents' sessions that were open before. */
+function lineAddedView(result: Result): Node | null {
+  if (!result.lineAdded) return null;
+  return h(
+    "div",
+    { class: "pd-note pd-note-plain", "data-command-note": "true" },
+    icon("info"),
+    h(
+      "div",
+      {},
+      h("div", {}, "Terminals you open from now on find pinboard; in a terminal that is already open, open a new one."),
+      h("div", { class: "pd-small pd-muted" }, `The same for an agent: if its session was already running, start a new session. (Pinboard added one line to ${result.lineAdded}.)`)
     )
   );
 }
@@ -502,7 +551,8 @@ async function startFlow(folder?: FolderInfo, chooseFirst = false): Promise<void
   await go({ kind: "new", flow });
   void bridge.call("launcher").then((info) => {
     flow.launcherInfo = info;
-    flow.launcher = info.state === "missing" || (info.state === "ours" && !info.current);
+    // Ticked when there is something to do, but not to take the command from another copy of the app that this one (from its sources) leaves alone.
+    flow.launcher = info.action !== undefined && info.otherCopy === undefined;
   });
   if (chooseFirst) await chooseFolder(flow);
 }
@@ -652,6 +702,7 @@ function flowView(flow: Flow): Node {
           result.messages.length > 0 ? "Copy each message and paste it where it says. From then on, the note in the agent's file reminds it at the start of every session." : "No agent takes part yet. Add one from Manage, in the list, when you are ready."
         ),
         result.failed.length > 0 ? doneView({ ...result, done: [] }) : null,
+        lineAddedView(result),
         pathView(result.launcher, "path-copy"),
         result.messages.length > 0 ? messagesView(result.messages, "first") : null
       ];
@@ -1080,50 +1131,108 @@ async function openCommand(): Promise<void> {
   if (view === next) renderMain(false);
 }
 
+/** Runs one of the command screen's actions, then shows what it did and the command as it is now. */
+async function commandAction(current: View & { kind: "command" }, method: "installLauncher" | "removeLauncherLine" | "removeLauncher"): Promise<void> {
+  current.busy = true;
+  renderMain(false);
+  current.result = await bridge.call(method);
+  current.info = current.result.launcher ?? (await bridge.call("launcher"));
+  current.busy = false;
+  if (view === current) renderMain(false);
+}
+
+/** Where Install or Repair puts the command, in words. */
+function planWords(plan: CommandPlanShown): string {
+  if (plan.how === "path") return `in ${plan.dirShown} (a folder your terminal already searches)`;
+  if (plan.how === "line" && plan.line && plan.line.change !== "same") return `in ${plan.dirShown}, and adds one line to ${plan.line.fileShown} so that terminals find it`;
+  if (plan.how === "line" && plan.line) return `in ${plan.dirShown} (the line in ${plan.line.fileShown} lets terminals find it)`;
+  return `in ${plan.dirShown}`;
+}
+
 function commandView(current: View & { kind: "command" }): Node {
   const info = current.info;
-  const state_ = !info
-    ? h("p", { class: "pd-muted" }, "Reading…")
-    : info.state === "foreign"
-      ? h("div", { class: "pd-note pd-note-danger" }, icon("alert"), h("div", {}, `There is a pinboard in ${info.fileShown} that is not Pinboard's. It stays as it is.`))
-      : info.state === "ours" && info.current
-        ? h("div", { class: "pd-note pd-note-plain" }, icon("check"), h("div", {}, `Installed, in ${info.fileShown}.`))
-        : h("div", { class: "pd-note pd-note-plain" }, icon("info"), h("div", {}, info.state === "ours" ? `Installed for another copy of the app, in ${info.fileShown}. Install it again for this one.` : `Not installed yet. It goes in ${info.fileShown}.`));
-  const canInstall = info !== undefined && info.state !== "foreign" && !(info.state === "ours" && info.current);
+  const busy = current.busy === true;
+  const close = h("button", { class: "secondary", type: "button", id: "command-close", onclick: () => void go({ kind: "home" }) }, "Close");
+  const head = [
+    h("h1", { class: "pd-title", tabindex: "-1" }, "The pinboard command"),
+    h("p", { class: "pd-lead" }, "Your agents read and write the board with the pinboard command, from any project of a workspace: pinboard check, pinboard new, pinboard reply. Pinboard installs it for you; it runs with this app, with no npm.")
+  ];
+  if (!info) return h("div", { class: "pd-page", id: "command" }, h("div", { class: "pd-sheet" }, ...head, h("p", { class: "pd-muted" }, "Reading…"), h("div", { class: "pd-foot" }, close)));
+
+  const installed = info.installed;
+  const where = installed
+    ? h("div", { class: "pd-note pd-note-plain", "data-command-where": "installed" }, icon(installed.current ? "check" : "info"), h("div", {}, h("strong", {}, `Installed, in ${installed.fileShown}.`)))
+    : info.foreign
+      ? h("div", { class: "pd-note pd-note-danger", "data-command-where": "foreign" }, icon("alert"), h("div", {}, `There is a pinboard in ${info.foreign} that is not Pinboard's. It stays as it is, so Pinboard does not install its own there.`))
+      : h("div", { class: "pd-note pd-note-plain", "data-command-where": "missing" }, icon("info"), h("div", {}, h("strong", {}, "Not installed."), ` Install puts it ${planWords(info.plan)}.`));
+  const found = !installed
+    ? null
+    : installed.found === true
+      ? h("div", { class: "pd-note pd-note-plain", "data-command-found": installed.via ?? "path" }, icon("check"), h("div", {}, installed.via === "line" ? `Terminals you open find it, through the line Pinboard added to ${info.plan.line?.fileShown ?? "your shell's settings file"}.` : `Terminals find it: ${installed.dirShown} is a folder they already search.`))
+      : installed.found === "unknown"
+        ? h("div", { class: "pd-note pd-note-plain", "data-command-found": "unknown" }, icon("info"), h("div", {}, "Pinboard could not read your terminal's PATH, so it cannot tell whether terminals find it."))
+        : h("div", { class: "pd-note pd-note-danger", "data-command-found": "no" }, icon("alert"), h("div", {}, `Terminals do not find it: ${installed.dirShown} is not on your PATH.${info.action === "repair" ? ` Repair puts it ${planWords(info.plan)}.` : ""}`));
+  const otherCopy = info.otherCopy
+    ? h("div", { class: "pd-note pd-note-plain", "data-command-other-copy": "true" }, icon("info"), h("div", {}, `It runs another copy of Pinboard: ${info.otherCopy}. This copy runs from its sources, so it leaves the command to that copy. Use this copy makes it run this one.`))
+    : null;
+  const outOfDate = installed && !installed.current && !info.otherCopy ? h("div", { class: "pd-note pd-note-plain" }, icon("info"), h("div", {}, `It is not the one this copy of the app writes. Repair writes it again, ${planWords(info.plan)}.`)) : null;
+  const repaired = info.repaired
+    ? h("div", { class: "pd-note pd-note-plain", "data-command-repaired": info.repaired.why }, icon("check"), h("div", {}, `Repaired on ${info.repaired.on}: ${info.repaired.why === "moved" ? "the app had moved" : "another copy of the app had installed it"}.`))
+    : null;
+  const shadow = info.shadow
+    ? h("div", { class: "pd-note pd-note-danger", "data-command-shadow": "true", role: "alert" }, icon("alert"), h("div", {}, h("strong", {}, `Another pinboard comes first on your PATH: ${info.shadow}.`), " A terminal runs that one, not Pinboard's. Rename or remove it to use Pinboard's."))
+    : null;
+  const toAdd = info.action && info.plan.how === "line" ? lineBlock(info.plan) : null;
+
+  const lines = info.lines.map((entry, index) =>
+    h(
+      "section",
+      { class: "pd-card", "data-command-line": entry.fileShown },
+      h("div", { class: "pd-write-head" }, h("h3", { class: "pd-card-title" }, "The line Pinboard added"), h("span", { class: "pd-file" }, entry.fileShown)),
+      h("pre", { class: "pd-block" }, entry.block),
+      h(
+        "div",
+        { class: "pd-inline" },
+        h("p", { class: "pd-muted pd-small pd-grow" }, `Remove the line takes these lines out of ${entry.fileShown}, and nothing else.${installed?.via === "line" ? ` Terminals you open afterwards no longer find pinboard in ${installed.dirShown}.` : ""}`),
+        h("button", { class: "secondary small", type: "button", id: index === 0 ? "command-remove-line" : `command-remove-line-${index}`, disabled: busy, onclick: () => void commandAction(current, "removeLauncherLine") }, "Remove the line")
+      )
+    )
+  );
+
+  const removable = installed !== undefined || info.lines.length > 0;
+  const lineFiles = info.lines.map((entry) => entry.fileShown).join(" and ");
+  const removeWords = installed
+    ? `Deletes ${installed.fileShown}${lineFiles ? `, and the line Pinboard added to ${lineFiles}` : ""}. Nothing else is touched. Your agents cannot reach the board with pinboard until you install it again.`
+    : `Takes the line Pinboard added out of ${lineFiles}. Nothing else is touched.`;
+  const remove = removable
+    ? h(
+        "section",
+        { class: "pd-danger-zone" },
+        h("h3", { class: "pd-card-title" }, "Remove the command"),
+        h("p", { class: "pd-muted pd-small" }, removeWords),
+        h("button", { class: "secondary", type: "button", id: "command-remove", disabled: busy, onclick: () => void commandAction(current, "removeLauncher") }, "Remove the command")
+      )
+    : null;
+
+  const actionLabel = info.action === "install" ? "Install the pinboard command" : info.otherCopy ? "Use this copy" : "Repair";
   return h(
     "div",
     { class: "pd-page", id: "command" },
     h(
       "div",
       { class: "pd-sheet" },
-      h("h1", { class: "pd-title", tabindex: "-1" }, "The pinboard command"),
-      h("p", { class: "pd-lead" }, "Your agents read and write the board with the pinboard command, from any project of a workspace: pinboard check, pinboard new, pinboard reply. Pinboard installs it for you; it runs with this app, with no npm."),
-      h("section", { class: "pd-card" }, state_, current.result ? doneView(current.result) : null, pathView(info, "command-path-copy")),
+      ...head,
+      current.result ? doneView(current.result) : null,
+      current.result ? lineAddedView(current.result) : null,
+      h("section", { class: "pd-card" }, where, found, otherCopy, outOfDate, repaired, shadow, toAdd, pathView(info, "command-path-copy")),
+      lines,
+      remove,
       h(
         "div",
         { class: "pd-foot" },
-        h("button", { class: "secondary", type: "button", id: "command-close", onclick: () => void go({ kind: "home" }) }, "Close"),
+        close,
         h("span", { class: "pd-grow" }),
-        canInstall
-          ? h(
-              "button",
-              {
-                class: "primary",
-                type: "button",
-                id: "command-install",
-                disabled: current.busy,
-                onclick: async () => {
-                  current.busy = true;
-                  renderMain(false);
-                  current.result = await bridge.call("installLauncher");
-                  current.info = current.result.launcher ?? (await bridge.call("launcher"));
-                  current.busy = false;
-                  if (view === current) renderMain(false);
-                }
-              },
-              "Install the pinboard command"
-            )
-          : null
+        info.action ? h("button", { class: "primary", type: "button", id: "command-install", disabled: busy, onclick: () => void commandAction(current, "installLauncher") }, actionLabel) : null
       )
     )
   );

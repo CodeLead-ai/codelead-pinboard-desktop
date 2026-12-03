@@ -12,6 +12,7 @@ import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { boardContext, createCard, createCards, initBoard, updateCard, type BoardContext } from "@codelead/pinboard/core";
 import { blockText } from "../src/agentWords.js";
+import { launcherText } from "../src/launcher.js";
 import { launchApp } from "./launchApp.js";
 
 /**
@@ -114,15 +115,22 @@ function snapshot(folder: string): string[] {
   return out.sort();
 }
 
-function environment(userData: string, home: string): Record<string, string> {
+/**
+ * The app's environment in the test: its own user-data folder, a home folder of the test's, and a
+ * PATH and a shell of the test's. The PATH is made of folders in the test's temporary folder (by
+ * default two that stand for /usr/bin and /bin and do not exist), so that the app never looks in a
+ * real folder of this machine's PATH; the shell is a name only, never run.
+ */
+function environment(userData: string, home: string, extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") env[key] = value;
   env.PINBOARD_DESKTOP_TEST = "1";
   env.PINBOARD_DESKTOP_USER_DATA = userData;
   env.PINBOARD_DESKTOP_HOME = home;
   env.PINBOARD_DESKTOP_USER_NAME = "robin";
-  env.PINBOARD_DESKTOP_PATH = "/usr/bin:/bin";
-  return env;
+  env.PINBOARD_DESKTOP_PATH = [path.join(home, "..", "system", "usr", "bin"), path.join(home, "..", "system", "bin")].join(path.delimiter);
+  env.PINBOARD_DESKTOP_SHELL = "/bin/zsh";
+  return { ...env, ...extra };
 }
 
 /** The app as a test drives it: its two pages, and the main process's test hook. */
@@ -173,6 +181,20 @@ class Driven {
       const contents = webContents.getAllWebContents().find((entry) => entry.getURL().startsWith("http://127.0.0.1:"));
       return new Function("contents", body)(contents) as unknown;
     }, read) as Promise<T>;
+  }
+
+  /** Clicks an item of the application's menu, as the person would (File → The pinboard Command…). */
+  public async menu(top: string, label: string): Promise<void> {
+    await this.app.evaluate(
+      ({ Menu }, [topLabel, itemLabel]) => {
+        const item = Menu.getApplicationMenu()
+          ?.items.find((entry) => entry.label === topLabel)
+          ?.submenu?.items.find((entry) => entry.label === itemLabel);
+        if (!item) throw new Error(`There is no ${topLabel} → ${itemLabel}.`);
+        item.click();
+      },
+      [top, label] as const
+    );
   }
 
   /** A picture of the whole window (the app's page, with the board's view drawn where it is), when PINBOARD_DESKTOP_SCREENS asks for them. */
@@ -543,12 +565,23 @@ describe("workspaces, their projects and their agents", () => {
   const answerFolder = (folder: string | null): Promise<void> => driven.hook("answerFolder", folder);
   const store = async (name: string): Promise<StoredWorkspace> => (await driven.workspaces()).find((entry) => entry.name === name)!;
 
+  /** The person's own settings file before the app adds its line, and the line the app adds (zsh, ~/.local/bin). */
+  const MY_SETTINGS = "# my settings\nexport EDITOR=vim\n";
+  const zprofile = (): string => path.join(home, ".zprofile");
+  /** A launcher the app wrote once for a copy of the app that is gone (it was moved): the app repairs it at start. */
+  const GONE = { runtime: "/Volumes/Gone/Pinboard.app/Contents/MacOS/Pinboard", cli: "/Volumes/Gone/Pinboard.app/Contents/Resources/pinboard-cli/cli.js" };
+
   beforeAll(async () => {
     base = await mkdtemp(path.join(os.tmpdir(), "pinboard-desktop-workspaces-"));
     userData = path.join(base, "user-data");
     home = path.join(base, "home");
     projects = path.join(home, "projects");
     fs.mkdirSync(projects, { recursive: true });
+    // A machine where no folder of the PATH will do (the PATH is the system's two folders), with a settings file of the person's
+    // and, in ~/bin (not on the PATH), the app's launcher for a copy of the app that was moved.
+    fs.writeFileSync(zprofile(), MY_SETTINGS);
+    fs.mkdirSync(path.join(home, "bin"));
+    fs.writeFileSync(path.join(home, "bin", "pinboard"), launcherText({ ...GONE, workspaces: path.join(userData, "workspaces.json") }, process.platform), { mode: 0o755 });
     app = await launchApp({ args: [appFolder], env: environment(userData, home) }, (started) => new Driven(started).shell());
     driven = new Driven(app);
     shell = await driven.shell();
@@ -568,6 +601,40 @@ describe("workspaces, their projects and their agents", () => {
     expect(await driven.boardVisible()).toBe(false);
     expect(await driven.workspaces()).toEqual([]);
     await driven.picture("01-empty");
+  });
+
+  it("repairs its own launcher at start when the app it ran had moved, wherever it is, and records it", () => {
+    const repaired = fs.readFileSync(path.join(home, "bin", "pinboard"), "utf8");
+    expect(repaired).toContain("# pinboard-desktop-launcher");
+    expect(repaired).toContain(electronPath);
+    expect(repaired).toContain(path.join(appFolder, "build", "cli.js"));
+    expect(repaired).not.toContain(GONE.runtime);
+    const record = JSON.parse(fs.readFileSync(path.join(userData, "command.json"), "utf8")) as { repaired: { why: string; file: string; at: string } };
+    expect(record.repaired).toMatchObject({ why: "moved", file: path.join(home, "bin", "pinboard") });
+    expect(fs.readFileSync(zprofile(), "utf8")).toBe(MY_SETTINGS);
+  });
+
+  it("where no folder of the PATH will do, says at step 3 that the command goes in ~/.local/bin with one line in ~/.zprofile, shown in full; Cancel writes neither", async () => {
+    const trial = path.join(projects, "first-try");
+    fs.mkdirSync(trial);
+    await answerFolder(trial);
+    await shell.locator("#empty-new").click();
+    await shell.locator("#choose-folder").click();
+    await shell.locator("#folder-shown", { hasText: "~/projects/first-try" }).waitFor();
+    await shell.locator("#flow-next").click();
+    await shell.locator("#flow-next").click();
+    await shell.locator("[data-preview='launcher'][data-how='line']").waitFor();
+    expect(await shell.locator("[data-preview='launcher'] [data-command-title]").textContent()).toBe("The pinboard command, in ~/.local/bin, and one line added to ~/.zprofile so that terminals find it");
+    expect(await shell.locator("#install-launcher").isChecked()).toBe(true);
+    const block = (await shell.locator("[data-preview='launcher'] [data-command-line] pre").textContent()) ?? "";
+    expect(block.split("\n")).toEqual(["# pinboard:start", expect.stringContaining("Added by Pinboard Desktop"), 'export PATH="$HOME/.local/bin:$PATH"', "# pinboard:end"]);
+    expect(await shell.locator("[data-preview='launcher'] [data-command-line] .pd-file").textContent()).toBe("~/.zprofile");
+    await shell.locator("#flow-cancel").click();
+    await shell.locator(".pd-title", { hasText: "Start with a workspace" }).waitFor();
+    expect(fs.readdirSync(trial)).toEqual([]);
+    expect(fs.existsSync(path.join(home, ".local"))).toBe(false);
+    expect(fs.readFileSync(zprofile(), "utf8")).toBe(MY_SETTINGS);
+    expect(await driven.workspaces()).toEqual([]);
   });
 
   it("makes a workspace in an empty folder with two agents: the board, the participants, each agent's note, the pinboard command, and the first messages", async () => {
@@ -596,9 +663,13 @@ describe("workspaces, their projects and their agents", () => {
     expect(await shell.locator("[data-preview='block'][data-agent='codex'] .pd-file").textContent()).toBe("~/projects/my-app/AGENTS.md");
     const claudeBlock = blockText({ id: "claude", workspace: "my-app", project: "my-app", holdsBoard: true });
     expect(await shell.locator("[data-preview='block'][data-agent='claude'] pre").textContent()).toBe(claudeBlock);
-    expect(await shell.locator("[data-preview='launcher']").textContent()).toContain("~/.local/bin/pinboard");
+    expect(await shell.locator("[data-preview='launcher'] [data-command-title]").textContent()).toBe("The pinboard command, in ~/.local/bin, and one line added to ~/.zprofile so that terminals find it");
+    expect(await shell.locator("[data-preview='launcher'] [data-command-line] .pd-tag").textContent()).toBe("added at the end");
+    const block = (await shell.locator("[data-preview='launcher'] [data-command-line] pre").textContent()) ?? "";
     expect(fs.readdirSync(myApp)).toEqual([]);
     await driven.picture("05-new-step-3-what-will-be-written");
+    await shell.locator("[data-preview='launcher']").evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await driven.picture("command-2-step-3-line-added");
     await shell.locator("#flow-next").click();
     await shell.locator(".pd-title", { hasText: "Send each agent its first message" }).waitFor({ timeout: 10_000 });
 
@@ -619,13 +690,20 @@ describe("workspaces, their projects and their agents", () => {
     expect(claudeBlock).not.toContain(base);
     expect(fs.readFileSync(launcher(), "utf8")).toContain("# pinboard-desktop-launcher");
     expect((await store("my-app")).projects).toEqual([{ name: "my-app", folder: myApp, createdFiles: ["CLAUDE.md", "AGENTS.md"] }]);
+    // The line, after the person's own text, which is as it was; the app's launcher that was in ~/bin is gone (it keeps one).
+    expect(fs.readFileSync(zprofile(), "utf8")).toBe(`${MY_SETTINGS}\n${block}\n`);
+    expect(fs.existsSync(path.join(home, "bin", "pinboard"))).toBe(false);
 
     expect(await shell.locator(".pd-message").count()).toBe(2);
     expect(await shell.locator(".pd-message[data-agent='claude'] .pd-message-text").textContent()).toBe("Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`.");
-    await shell.locator("[data-path-advice] .pd-message-text", { hasText: 'export PATH="$HOME/.local/bin:$PATH"' }).waitFor();
+    // No step for the person: only what stays true for terminals opened before.
+    expect(await shell.locator("[data-command-note]").textContent()).toContain("Terminals you open from now on find pinboard; in a terminal that is already open, open a new one.");
+    expect(await shell.locator("[data-command-note]").textContent()).toContain("The same for an agent");
+    expect(await shell.locator("[data-path-advice]").count()).toBe(0);
     await shell.locator("#first-copy-0").click();
     expect((await driven.recorded()).copied).toContain("Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`.");
     await driven.picture("06-new-step-4-first-messages");
+    await driven.picture("command-2-step-4-line-added");
 
     await shell.locator("#flow-next").click();
     await until(() => driven.boardVisible(), (visible) => visible, "the new board beside the list");
@@ -833,5 +911,123 @@ describe("workspaces, their projects and their agents", () => {
     await shell.locator(".pd-row[data-workspace='my-app']").waitFor({ state: "detached" });
     // Outside every workspace now, the pinboard command is the package's own: it finds the board of the repository it is in.
     expect(fs.realpathSync(runPinboard(myApp, ["where"]).stdout.trim())).toBe(fs.realpathSync(path.join(myApp, "docs", "codelead", "board")));
+  });
+
+  it("shows the truth on File → The pinboard Command…: where it is, the line it added and in which file, the repair; Remove the line, Repair, Remove the command each do what they say", async () => {
+    await driven.menu("File", "The pinboard Command…");
+    await shell.locator("#command [data-command-where='installed']").waitFor();
+    expect(await shell.locator("[data-command-where]").textContent()).toBe("Installed, in ~/.local/bin/pinboard.");
+    expect(await shell.locator("[data-command-found]").getAttribute("data-command-found")).toBe("line");
+    expect(await shell.locator("[data-command-found]").textContent()).toBe("Terminals you open find it, through the line Pinboard added to ~/.zprofile.");
+    expect(await shell.locator("[data-command-repaired]").textContent()).toMatch(/^Repaired on \d{4}-\d{2}-\d{2}: the app had moved\.$/);
+    expect(await shell.locator("[data-command-line='~/.zprofile'] pre").textContent()).toContain('export PATH="$HOME/.local/bin:$PATH"');
+    expect(await shell.locator("[data-command-line='~/.zprofile'] .pd-small").textContent()).toBe("Remove the line takes these lines out of ~/.zprofile, and nothing else. Terminals you open afterwards no longer find pinboard in ~/.local/bin.");
+    expect(await shell.locator("#command .pd-danger-zone p").textContent()).toBe("Deletes ~/.local/bin/pinboard, and the line Pinboard added to ~/.zprofile. Nothing else is touched. Your agents cannot reach the board with pinboard until you install it again.");
+    expect(await shell.locator("#command-install").count()).toBe(0);
+    await driven.picture("command-2-screen-line-added");
+
+    await shell.locator("#command-remove-line").click();
+    await shell.locator("[data-command-found='no']").waitFor();
+    expect(fs.readFileSync(zprofile(), "utf8")).toBe(MY_SETTINGS);
+    expect(fs.existsSync(launcher())).toBe(true);
+    expect(await shell.locator("[data-command-found]").textContent()).toBe("Terminals do not find it: ~/.local/bin is not on your PATH. Repair puts it in ~/.local/bin, and adds one line to ~/.zprofile so that terminals find it.");
+    expect(await shell.locator("#command-install").textContent()).toBe("Repair");
+
+    await shell.locator("#command-install").click();
+    await shell.locator("[data-command-found='line']").waitFor();
+    expect(fs.readFileSync(zprofile(), "utf8")).toContain(`${MY_SETTINGS}\n# pinboard:start\n`);
+    expect(await shell.locator("#command [data-command-note]").textContent()).toContain("Terminals you open from now on find pinboard; in a terminal that is already open, open a new one.");
+
+    await shell.locator("#command-remove").click();
+    await shell.locator("[data-command-where='missing']").waitFor();
+    expect(fs.existsSync(launcher())).toBe(false);
+    expect(fs.readFileSync(zprofile(), "utf8")).toBe(MY_SETTINGS);
+    expect(await shell.locator("[data-command-where]").textContent()).toBe("Not installed. Install puts it in ~/.local/bin, and adds one line to ~/.zprofile so that terminals find it.");
+    expect(await shell.locator("#command-install").textContent()).toBe("Install the pinboard command");
+    await shell.locator("#command-close").click();
+  });
+});
+
+describe("the pinboard command on a machine where a folder of the PATH will do", () => {
+  let base = "";
+  let userData = "";
+  let home = "";
+  let projects = "";
+  let tools = "";
+  let app: ElectronApplication;
+  let driven: Driven;
+  let shell: Page;
+
+  beforeAll(async () => {
+    base = await mkdtemp(path.join(os.tmpdir(), "pinboard-desktop-command-"));
+    userData = path.join(base, "user-data");
+    home = path.join(base, "home");
+    projects = path.join(home, "projects");
+    tools = path.join(home, "tools", "bin");
+    const brew = path.join(base, "opt", "homebrew", "bin");
+    for (const dir of [projects, path.join(home, "bin"), tools, brew]) fs.mkdirSync(dir, { recursive: true });
+    // The PATH: a tools folder of the person's (not a place for the command), ~/bin, and a stand-in for /opt/homebrew/bin.
+    const env = environment(userData, home, { PINBOARD_DESKTOP_PATH: [tools, path.join(home, "bin"), brew].join(path.delimiter), PINBOARD_DESKTOP_COMMAND_FOLDERS: brew });
+    app = await launchApp({ args: [appFolder], env }, (started) => new Driven(started).shell());
+    driven = new Driven(app);
+    shell = await driven.shell();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
+  }, 120_000);
+
+  afterAll(async () => {
+    await app?.close().catch(() => undefined);
+    await rm(base, { recursive: true, force: true });
+  });
+
+  it("puts the command in ~/bin, a folder the terminal already searches, said at step 3; no settings file is written and step 4 has no extra step", async () => {
+    const demo = path.join(projects, "demo");
+    fs.mkdirSync(demo);
+    await driven.hook("answerFolder", demo);
+    await shell.locator("#empty-new").click();
+    await shell.locator("#choose-folder").click();
+    await shell.locator("#folder-shown", { hasText: "~/projects/demo" }).waitFor();
+    await shell.locator("#flow-next").click();
+    await shell.locator("#agent-claude").check();
+    await shell.locator("#flow-next").click();
+    await shell.locator("[data-preview='launcher'][data-how='path']").waitFor();
+    expect(await shell.locator("[data-preview='launcher'] [data-command-title]").textContent()).toBe("The pinboard command, in ~/bin (a folder your terminal already searches)");
+    expect(await shell.locator("[data-preview='launcher'] [data-command-line]").count()).toBe(0);
+    await shell.locator("[data-preview='launcher']").evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await driven.picture("command-1-step-3-folder-on-path");
+    await shell.locator("#flow-next").click();
+    await shell.locator(".pd-title", { hasText: "Send each agent its first message" }).waitFor({ timeout: 10_000 });
+    expect(fs.readFileSync(path.join(home, "bin", "pinboard"), "utf8")).toContain("# pinboard-desktop-launcher");
+    expect(fs.readdirSync(home).sort()).toEqual(["bin", "projects", "tools"]);
+    expect(await shell.locator("[data-command-note]").count()).toBe(0);
+    expect(await shell.locator("[data-path-advice]").count()).toBe(0);
+    await driven.picture("command-1-step-4-folder-on-path");
+    await shell.locator("#flow-next").click();
+    await until(() => driven.boardVisible(), (visible) => visible, "the new board beside the list");
+  });
+
+  it("shows on the command's screen that terminals find it in ~/bin, then a pinboard of another program earlier on the PATH, plainly; Remove the command removes only its file", async () => {
+    await driven.menu("File", "The pinboard Command…");
+    await shell.locator("#command [data-command-where='installed']").waitFor();
+    expect(await shell.locator("[data-command-where]").textContent()).toBe("Installed, in ~/bin/pinboard.");
+    expect(await shell.locator("[data-command-found='path']").textContent()).toBe("Terminals find it: ~/bin is a folder they already search.");
+    expect(await shell.locator("[data-command-line]").count()).toBe(0);
+    expect(await shell.locator("[data-command-shadow]").count()).toBe(0);
+    expect(await shell.locator("#command .pd-danger-zone p").textContent()).toBe("Deletes ~/bin/pinboard. Nothing else is touched. Your agents cannot reach the board with pinboard until you install it again.");
+    await driven.picture("command-1-screen-folder-on-path");
+    await shell.locator("#command-close").click();
+
+    fs.writeFileSync(path.join(tools, "pinboard"), "#!/bin/sh\necho another program\n", { mode: 0o755 });
+    await driven.menu("File", "The pinboard Command…");
+    await shell.locator("[data-command-shadow]").waitFor();
+    expect(await shell.locator("[data-command-shadow]").textContent()).toBe("Another pinboard comes first on your PATH: ~/tools/bin/pinboard. A terminal runs that one, not Pinboard's. Rename or remove it to use Pinboard's.");
+    await driven.picture("command-1-screen-another-pinboard-first");
+
+    await shell.locator("#command-remove").click();
+    await shell.locator("[data-command-where='missing']").waitFor();
+    expect(fs.existsSync(path.join(home, "bin", "pinboard"))).toBe(false);
+    expect(fs.readFileSync(path.join(tools, "pinboard"), "utf8")).toBe("#!/bin/sh\necho another program\n");
+    expect(fs.readdirSync(home).sort()).toEqual(["bin", "projects", "tools"]);
+    expect(await shell.locator("[data-command-where]").textContent()).toBe("Not installed. Install puts it in ~/bin (a folder your terminal already searches).");
+    await shell.locator("#command-close").click();
   });
 });

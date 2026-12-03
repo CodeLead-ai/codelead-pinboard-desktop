@@ -51,7 +51,9 @@ function environment(userData: string, home: string): Record<string, string> {
   env.PINBOARD_DESKTOP_USER_DATA = userData;
   env.PINBOARD_DESKTOP_HOME = home;
   env.PINBOARD_DESKTOP_USER_NAME = "robin";
-  env.PINBOARD_DESKTOP_PATH = "/usr/bin:/bin";
+  // As app.e2e.test.ts gives them: a PATH of folders in the test's temporary folder that do not exist, and a shell's name only.
+  env.PINBOARD_DESKTOP_PATH = [path.join(home, "..", "system", "usr", "bin"), path.join(home, "..", "system", "bin")].join(path.delimiter);
+  env.PINBOARD_DESKTOP_SHELL = "/bin/zsh";
   return env;
 }
 

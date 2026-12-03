@@ -36,7 +36,8 @@ import { BoardWatch, type WatchResult } from "./boardWatch.js";
 import { countsOfClosedBoard } from "./closedCounts.js";
 import { markPng, type IconStyle } from "./icon.js";
 import { readJsonFile, writeJsonFile } from "./jsonFile.js";
-import { launcherPlace, launcherState, launcherText, loginShellPath, onPath, pathAdvice, type LauncherPlace } from "./launcher.js";
+import { commandInfo, CommandRecord, commandSetting, removeCommand, removeLines, repairLaunchers, type AppSelf, type CommandSetting } from "./commandPlace.js";
+import { launcherText, loginShellPath } from "./launcher.js";
 import { hasBlock, readText, realFile, writeBlock } from "./markedBlock.js";
 import { navigationOf, requestAllowed } from "./navigation.js";
 import { renameBoard } from "./participants.js";
@@ -86,11 +87,14 @@ import { defaultProjectName, rootOfBoard, shownPath, StoreRefusal, WorkspaceStor
  * (preload.ts; every call checked here).
  *
  * PINBOARD_DESKTOP_TEST=1 (the end-to-end test only) keeps the app's files in
- * PINBOARD_DESKTOP_USER_DATA, shows paths under PINBOARD_DESKTOP_HOME and puts the `pinboard` command
- * there, takes the person's name from PINBOARD_DESKTOP_USER_NAME and the PATH from
- * PINBOARD_DESKTOP_PATH, records what it would hand to the system (a dialog's words, a folder to
- * choose, an address, the clipboard, a folder to show) instead of doing it, and exposes what the
- * tray shows as `globalThis.__pinboardDesktop`. Without it, none of that exists.
+ * PINBOARD_DESKTOP_USER_DATA, shows paths under PINBOARD_DESKTOP_HOME (required) and puts the
+ * `pinboard` command and the shell's settings files there, takes the person's name from
+ * PINBOARD_DESKTOP_USER_NAME, the PATH a new terminal gets from PINBOARD_DESKTOP_PATH, the login shell
+ * from PINBOARD_DESKTOP_SHELL (default /bin/zsh: a name only, never run) and the package managers'
+ * folders the command may go in from PINBOARD_DESKTOP_COMMAND_FOLDERS (none by default), records what
+ * it would hand to the system (a dialog's words, a folder to choose, an address, the clipboard, a
+ * folder to show) instead of doing it, and exposes what the tray shows as
+ * `globalThis.__pinboardDesktop`. Without it, none of that exists.
  */
 
 const TEST = process.env.PINBOARD_DESKTOP_TEST === "1";
@@ -101,13 +105,18 @@ const log = (line: string): void => console.error(line);
 
 if (TEST) {
   const userData = process.env.PINBOARD_DESKTOP_USER_DATA;
+  const home = process.env.PINBOARD_DESKTOP_HOME;
   if (!userData || !path.isAbsolute(userData)) {
     console.error("PINBOARD_DESKTOP_TEST needs PINBOARD_DESKTOP_USER_DATA, an absolute folder for the app's own files.");
+    app.exit(2);
+  } else if (!home || !path.isAbsolute(home)) {
+    // The test never reads or writes the person's home folder: the command's folders and the shell's settings files are under this one.
+    console.error("PINBOARD_DESKTOP_TEST needs PINBOARD_DESKTOP_HOME, an absolute folder that stands for the home folder.");
     app.exit(2);
   } else app.setPath("userData", userData);
 }
 
-/** The home folder: where paths are shown from (`~/…`) and where the `pinboard` command goes. */
+/** The home folder: where paths are shown from (`~/…`), where the `pinboard` command and the shell's settings files are. */
 const HOME = TEST && process.env.PINBOARD_DESKTOP_HOME ? process.env.PINBOARD_DESKTOP_HOME : os.homedir();
 
 // The app's own scheme, for its page: a standard, secure origin of its own (before the app is ready).
@@ -772,42 +781,106 @@ async function openFolder(folder: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The `pinboard` command (launcher.ts)
+// The `pinboard` command (launcher.ts writes it, commandPlace.ts says where)
 
-function launcherTarget(): { place: LauncherPlace; text: string } {
-  const place = launcherPlace(process.platform, HOME, TEST ? undefined : process.env.LOCALAPPDATA);
+/** The running app as its launcher names it: its runtime, its bundled command, packed or the sources. */
+function appSelf(): AppSelf {
   const cli = app.isPackaged ? path.join(process.resourcesPath, "pinboard-cli", "cli.js") : path.join(appRoot(), "build", "cli.js");
-  return { place, text: launcherText({ runtime: process.execPath, cli, workspaces: store.file }, process.platform) };
+  return { runtime: process.execPath, cli, packed: app.isPackaged };
 }
 
-/** The PATH of a terminal of the person's shell, read once (the app's own PATH may be the Finder's short one). */
+/** The launcher's text as this copy of the app writes it. */
+function launcherWanted(): string {
+  const self = appSelf();
+  return launcherText({ runtime: self.runtime, cli: self.cli, workspaces: store.file }, process.platform);
+}
+
+/** The person's login shell: the environment's, else the system's record of the user. */
+function loginShell(): string | undefined {
+  if (TEST) return process.env.PINBOARD_DESKTOP_SHELL ?? "/bin/zsh";
+  if (process.env.SHELL) return process.env.SHELL;
+  try {
+    return os.userInfo().shell ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The PATH of a terminal of the person's shell, read once, and again after the app changed a settings file (the app's own PATH may be the Finder's short one). */
 let loginPath: Promise<string | undefined> | undefined;
 
-async function launcherInfo(): Promise<LauncherInfo> {
-  const { place, text } = launcherTarget();
-  const state = launcherState(place, text);
-  const pathValue = TEST ? process.env.PINBOARD_DESKTOP_PATH : process.env.PATH;
-  let found: boolean | "unknown" = onPath(place.dir, pathValue, process.platform, HOME);
-  if (!found && !TEST && process.platform !== "win32") {
-    loginPath ??= loginShellPath(process.env.SHELL);
-    const login = await loginPath;
-    found = login === undefined ? "unknown" : onPath(place.dir, login, process.platform, HOME);
+/**
+ * Where the command may go and the PATH a new terminal gets. The test gives them all
+ * (PINBOARD_DESKTOP_PATH, PINBOARD_DESKTOP_SHELL, and PINBOARD_DESKTOP_COMMAND_FOLDERS for the
+ * package managers' folders): it never reads the person's home, a real PATH folder, or runs a shell.
+ */
+async function commandSettingNow(withPath = true): Promise<CommandSetting> {
+  const localAppData = TEST ? undefined : process.env.LOCALAPPDATA;
+  if (TEST) {
+    const extra = (process.env.PINBOARD_DESKTOP_COMMAND_FOLDERS ?? "").split(path.delimiter).filter((entry) => entry !== "");
+    return commandSetting({
+      platform: process.platform,
+      home: HOME,
+      pathValue: process.env.PINBOARD_DESKTOP_PATH,
+      shell: loginShell(),
+      candidates: process.platform === "win32" ? [] : [path.join(HOME, ".local", "bin"), path.join(HOME, "bin"), ...extra]
+    });
   }
-  return {
-    state: state.kind,
-    current: state.kind === "ours" && state.current,
-    fileShown: shown(place.file),
-    dirShown: shown(place.dir),
-    onPath: found,
-    ...(found === true ? {} : { advice: pathAdvice(place.dir, process.platform, HOME, TEST ? "/bin/zsh" : process.env.SHELL) })
-  };
+  let login: string | undefined;
+  if (withPath && process.platform !== "win32") {
+    loginPath ??= loginShellPath(loginShell());
+    login = await loginPath;
+  }
+  return commandSetting({ platform: process.platform, home: HOME, pathValue: login ?? process.env.PATH, pathKnown: process.platform === "win32" || login !== undefined, shell: loginShell(), ...(localAppData ? { localAppData } : {}) });
+}
+
+let commandRecord: CommandRecord;
+
+async function launcherInfo(): Promise<LauncherInfo> {
+  return commandInfo(await commandSettingNow(), launcherWanted(), appSelf(), commandRecord);
+}
+
+/** At start: the app's own launcher, wherever it is, written again when it runs a copy of the app that is gone (or, packed, another copy). */
+async function repairCommandAtStart(): Promise<void> {
+  try {
+    const repaired = repairLaunchers(await commandSettingNow(false), launcherWanted(), appSelf());
+    for (const entry of repaired) {
+      if (entry.why) commandRecord.noteRepaired({ at: new Date().toISOString(), why: entry.why, file: entry.file });
+      log(`Pinboard: the pinboard command in ${shown(entry.file)} was written again${entry.why === "moved" ? ": the app had moved" : entry.why === "another-copy" ? ": another copy of the app ran it" : ""}.`);
+    }
+  } catch (error) {
+    log(`Pinboard: checking the pinboard command: ${message(error)}`);
+  }
+}
+
+/** A change to a settings file changes what a new terminal's PATH is: it is read again. */
+function forgetLoginPath(): void {
+  loginPath = undefined;
+}
+
+async function changeCommand(work: (setting: CommandSetting) => { said: string[]; failed: string[] }): Promise<Result> {
+  let result: Result;
+  try {
+    const done = work(await commandSettingNow());
+    result = { ok: done.failed.length === 0, done: done.said.map(homeWords), failed: done.failed.map(homeWords), messages: [] };
+  } catch (error) {
+    result = { ok: false, done: [], failed: [homeWords(message(error))], messages: [] };
+  }
+  forgetLoginPath();
+  result.launcher = await launcherInfo();
+  return result;
 }
 
 // ---------------------------------------------------------------------------------------------
 // What the app's page asks (shellContract.ts)
 
-function setup(): SetupContext {
-  return { store, home: HOME, platform: process.platform, launcher: launcherTarget() };
+async function setup(): Promise<SetupContext> {
+  return { store, home: HOME, platform: process.platform, command: { setting: await commandSettingNow(), text: launcherWanted(), record: commandRecord } };
+}
+
+/** What firstMessages needs: no command, no PATH. */
+function plainSetup(): SetupContext {
+  return { store, home: HOME, platform: process.platform };
 }
 
 function person(): Participant {
@@ -897,9 +970,10 @@ function workspaceChange(input: NewWorkspaceInput): Change {
   };
 }
 
-function preview(build: () => Change): Preview {
+async function preview(build: () => Change): Promise<Preview> {
   try {
-    const described = describeChange(setup(), build());
+    const change = build();
+    const described = describeChange(change.launcher ? await setup() : plainSetup(), change);
     return { ...described, problems: described.problems.map(homeWords) };
   } catch (error) {
     return { items: [], problems: [homeWords(message(error))] };
@@ -913,9 +987,13 @@ async function apply(build: () => Change, messagesFor: (change: Change) => Array
   } catch (error) {
     return { ok: false, done: [], failed: [message(error)], messages: [] };
   }
-  const applied = applyChange(setup(), change);
+  const applied = applyChange(change.launcher ? await setup() : plainSetup(), change);
   const ok = applied.done.length > 0 || applied.failed.length === 0;
-  const result: Result = { ok, id: change.dir, done: applied.done.map(homeWords), failed: applied.failed.map(homeWords), messages: ok ? firstMessages(setup(), change.dir, messagesFor(change)) : [] };
+  const result: Result = { ok, id: change.dir, done: applied.done.map(homeWords), failed: applied.failed.map(homeWords), messages: ok ? firstMessages(plainSetup(), change.dir, messagesFor(change)) : [] };
+  if (applied.lineAdded) {
+    forgetLoginPath();
+    result.lineAdded = shown(applied.lineAdded);
+  }
   if (change.launcher) result.launcher = await launcherInfo();
   refreshMenus();
   return result;
@@ -1111,6 +1189,8 @@ const methods: Record<MethodName, (...args: unknown[]) => unknown> = {
   copy: (value) => outside.copy(text(value, "The text")),
   launcher: () => launcherInfo(),
   installLauncher: () => apply(() => ({ dir: board?.dir ?? store.list()[0]?.dir ?? HOME, launcher: true }), () => []),
+  removeLauncherLine: () => changeCommand((setting) => removeLines(setting, commandRecord)),
+  removeLauncher: () => changeCommand((setting) => removeCommand(setting, commandRecord)),
   cover: (value) => {
     covered = value === true;
     layout();
@@ -1269,6 +1349,8 @@ let started = false;
 
 async function start(requested: string | undefined): Promise<void> {
   store = new WorkspaceStore(app.getPath("userData"));
+  commandRecord = new CommandRecord(app.getPath("userData"));
+  await repairCommandAtStart();
   collapsed = readAppState().collapsed === true;
   harden(session.defaultSession, (url) => requestAllowed(url, currentOrigin()));
   shellSession = setUpShellSession();

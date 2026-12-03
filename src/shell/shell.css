@@ -908,6 +908,27 @@ body.pd {
   margin-top: 8px;
 }
 
+/* The line the app adds to the shell's settings file, under the command's checkbox (aligned with its words) or in the command's screen. */
+.pd-command-line {
+  margin-top: 12px;
+}
+
+.pd-command-line .pd-write-head {
+  margin-bottom: 6px;
+}
+
+.pd-check + .pd-command-line {
+  margin-left: 27px;
+}
+
+.pd-card > .pd-note:first-child {
+  margin-top: 0;
+}
+
+.pd-card .pd-block + .pd-inline {
+  margin-top: 10px;
+}
+
 .pd-danger-zone {
   margin-top: 30px;
   padding: 18px 20px;

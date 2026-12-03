@@ -2,10 +2,11 @@ import path from "node:path";
 import { BOARD_FOLDER, boardConfigPath, boardContext, initBoard, readBoardConfig, type Participant } from "@codelead/pinboard/core";
 import { blockText } from "./agentWords.js";
 import { agentOf, blockFileOf, type AgentEntry, type FirstMessage } from "./agents.js";
-import { installLauncher, launcherState, type LauncherPlace, type LauncherState } from "./launcher.js";
+import { commandState, installCommand, planShown, type CommandRecord, type CommandSetting } from "./commandPlace.js";
 import { blockChangeOf, blockRemovalOf, readText, realFile, removeBlock, writeBlock, type BlockChange } from "./markedBlock.js";
 import { addParticipants, removeParticipant, whyParticipantStays } from "./participants.js";
 import { sameFolder } from "./recentBoards.js";
+import type { CommandPlanShown } from "./shellContract.js";
 import { shownPath, type WorkspaceStore } from "./workspaces.js";
 
 /**
@@ -24,7 +25,8 @@ export interface SetupContext {
   /** The home folder paths are shown under (`~/…`). */
   home: string;
   platform: NodeJS.Platform;
-  launcher?: { place: LauncherPlace; text: string };
+  /** The `pinboard` command: where it goes (the PATH, the shell, the folders; commandPlace.ts), the launcher's text this app writes, and what the app remembers of it. */
+  command?: { setting: CommandSetting; text: string; record: CommandRecord };
 }
 
 /** One project of a workspace, as a change sees it: in the list already, or being added. */
@@ -62,7 +64,7 @@ export type PreviewItem =
   | { kind: "block"; agent: string; agentName: string; project: string; fileShown: string; change: BlockChange | "skip"; block: string; reason?: string }
   | { kind: "block-remove"; agent: string; agentName: string; project: string; fileShown: string; present: boolean; deletes: boolean }
   | { kind: "note"; text: string }
-  | { kind: "launcher"; fileShown: string; state: LauncherState["kind"]; current: boolean; installs: boolean }
+  | { kind: "launcher"; plan: CommandPlanShown; state: "missing" | "ours" | "foreign"; current: boolean; installs: boolean; foreignShown?: string }
   | { kind: "list"; text: string };
 
 export interface Preview {
@@ -76,6 +78,8 @@ export interface Applied {
   done: string[];
   /** What could not be written, in words (the rest was). */
   failed: string[];
+  /** The shell's settings file the command's line was added to, now. */
+  lineAdded?: string;
 }
 
 function placesOf(setup: SetupContext, change: Change): { workspace: string; places: Place[] } {
@@ -226,14 +230,15 @@ export function describeChange(setup: SetupContext, change: Change): Preview {
     items.push({ kind: "list", text: `${change.addProject.name} joins the workspace's projects, on this computer only. Its cards are the ones tagged repo:${change.addProject.name}.` });
   }
 
-  if (change.launcher && setup.launcher) {
-    const state = launcherState(setup.launcher.place, setup.launcher.text);
+  if (change.launcher && setup.command) {
+    const state = commandState(setup.command.setting, setup.command.text);
     items.push({
       kind: "launcher",
-      fileShown: shown(setup.launcher.place.file),
-      state: state.kind,
-      current: state.kind === "ours" && state.current,
-      installs: state.kind === "missing" || (state.kind === "ours" && !state.current)
+      plan: planShown(state.plan, setup.command.setting),
+      state: state.foreign ? "foreign" : state.installed ? "ours" : "missing",
+      current: state.installed !== undefined && state.action === undefined,
+      installs: state.action !== undefined,
+      ...(state.foreign ? { foreignShown: shown(state.foreign) } : {})
     });
   }
   return { items, problems };
@@ -307,14 +312,18 @@ export function applyChange(setup: SetupContext, change: Change): Applied {
     });
   }
 
-  if (change.launcher && setup.launcher) {
-    const launcher = setup.launcher;
+  let lineAdded: string | undefined;
+  if (change.launcher && setup.command) {
+    const command = setup.command;
     attempt("The pinboard command", () => {
-      const result = installLauncher(launcher.place, launcher.text, setup.platform);
-      return result === "same" ? undefined : `The pinboard command, in ${shownPath(launcher.place.file, setup.home, setup.platform)}.`;
+      const result = installCommand(command.setting, command.text);
+      if (result.created) command.record.noteCreated(result.created);
+      lineAdded = result.lineAdded;
+      done.push(...result.said);
+      return undefined;
     });
   }
-  return { done, failed };
+  return { done, failed, ...(lineAdded ? { lineAdded } : {}) };
 }
 
 /** The first messages of agents in projects of a workspace, as listed. */
