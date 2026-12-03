@@ -6,6 +6,8 @@
 //   runtime as Node;
 // - build/preload.cjs: the one bridge of the app's own page (src/preload.ts; CommonJS, as a sandboxed
 //   preload must be);
+// - build/board-preload.cjs: the board page's attachment bridge, window.pinboardHost (src/boardPreload.ts;
+//   CommonJS too);
 // - build/shell/: the app's own page (src/shell: index.html, shell.css, and shell.js from main.ts),
 //   which reads the board page's own stylesheet, named in its index.html here;
 // - build/page: the package's built page (its dist/page), copied as it is;
@@ -71,6 +73,7 @@ await build({
   banner: { js: 'import { createRequire as __pinboardRequire } from "node:module"; const require = __pinboardRequire(import.meta.url);' }
 });
 await build({ ...common, platform: "node", format: "cjs", target: "node22", entryPoints: [path.join(root, "src", "preload.ts")], outfile: path.join(out, "preload.cjs"), external: ["electron"] });
+await build({ ...common, platform: "node", format: "cjs", target: "node22", entryPoints: [path.join(root, "src", "boardPreload.ts")], outfile: path.join(out, "board-preload.cjs"), external: ["electron"] });
 await build({ ...common, platform: "browser", format: "esm", target: "chrome130", entryPoints: [path.join(root, "src", "shell", "main.ts")], outfile: path.join(out, "shell", "shell.js") });
 fs.cpSync(path.join(pinboard, "dist", "page"), path.join(out, "page"), { recursive: true });
 const pageCss = fs.readdirSync(path.join(out, "page", "assets")).filter((name) => name.endsWith(".css"));
@@ -84,4 +87,4 @@ const icon = path.join(root, "assets", "icon.png");
 const withIcon = fs.existsSync(icon);
 if (withIcon) fs.copyFileSync(icon, path.join(out, "icon.png"));
 else console.warn("assets/icon.png is missing: the window and the Dock keep Electron's own icon (run `npm run icons`).");
-console.log(`Built build/main.js, build/cli.js, build/preload.cjs, build/shell, build/page (the Pinboard package's page, as built)${withIcon ? " and build/icon.png" : ""}.`);
+console.log(`Built build/main.js, build/cli.js, build/preload.cjs, build/board-preload.cjs, build/shell, build/page (the Pinboard package's page, as built)${withIcon ? " and build/icon.png" : ""}.`);

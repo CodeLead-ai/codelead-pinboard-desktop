@@ -144,6 +144,28 @@ your answer the next time it runs `pinboard check --as claude`.
 - **Schedules.** The clock at the top opens them. A schedule puts a card in Ready at its times,
   for example every Monday at 9:00.
 
+### Attachments
+
+Open a card. Its **Attachments** show one tile per file: its name, where it is ("my-app · docs/",
+"home folder · Documents/", "in the board"), and "not here" when the file is not on this computer.
+
+- **To attach:** click **Choose files…**, drag files from Finder onto the card, or paste them (a
+  file copied in Finder, or a file's full path, one per line).
+- **A file in one of the workspace's projects** is linked where it is, even when that project's
+  folder is somewhere else on your computer. Everyone who has the project can open it.
+- **Any other file** asks first: **Link to it** (it stays where it is; it opens on this computer
+  only) or **Copy it into the board** (the board keeps a copy in `docs/codelead/board/attachments/`,
+  and git carries it to everyone). The app remembers your last answer.
+- **Click a file's name to open it.** Documents and images open in their own program; code and
+  text open in your editor. The app never starts a program or a script: it shows those in Finder
+  instead, and says so.
+- **The folder button** shows the file in Finder. **×** takes the attachment off the card (the file
+  itself stays where it is; a copy in the board goes with it).
+
+The board's page can ask the app for exactly four things: the file dialog, a dropped file's place,
+and to open or show an attachment. The app reads the card itself to find the file, and does
+nothing for a file that is not attached to a card of the open board.
+
 The board itself comes from the [Pinboard package](https://github.com/CodeLead-ai/codelead-pinboard).
 Its full guide is there:
 [Using the board](https://github.com/CodeLead-ai/codelead-pinboard#using-the-board),
@@ -199,7 +221,8 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
   - `items/`: one text file per card;
   - `events.jsonl`: the log of what happened;
   - `AGENTS.md`: the board's guide for agents;
-  - `cursors/`: what each participant has seen. It stays out of git.
+  - `cursors/`: what each participant has seen. It stays out of git;
+  - `attachments/`: copies of files you attached with **Copy it into the board**, one folder per card.
 - **Commit the board folder** with the rest of your work. It is part of your project.
 - **The agents' notes** are in each project's `CLAUDE.md` or `AGENTS.md`, between the marker lines.
 - **The `pinboard` command** is one small file, `~/.local/bin/pinboard`.

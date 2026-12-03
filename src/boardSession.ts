@@ -23,10 +23,24 @@ export interface SessionOptions {
   /** The port to try first; a free one when it is taken or not given. */
   port?: number;
   log?: (line: string) => void;
+  /** The home folder the board's rules and its `<home>/…` attachments read; the user's when not given (the end-to-end test gives its own). */
+  home?: string;
+  /**
+   * The open workspace's projects on this computer, read with each request: a card's
+   * `<project>:<path>` attachment is found in its project's folder wherever that folder is, and a file
+   * attached from one is written in that form (the package's `projects` option).
+   */
+  projects?: () => ReadonlyArray<{ name: string; folder: string }>;
 }
 
 export async function startBoardSession(options: SessionOptions): Promise<BoardSession> {
-  const server: BoardServer = createBoardServer({ dir: options.dir, pageDir: options.pageDir, ...(options.log ? { log: options.log } : {}) });
+  const server: BoardServer = createBoardServer({
+    dir: options.dir,
+    pageDir: options.pageDir,
+    ...(options.log ? { log: options.log } : {}),
+    ...(options.home ? { home: options.home } : {}),
+    ...(options.projects ? { projects: options.projects } : {})
+  });
   let address: { url: string; port: number };
   try {
     address = await server.listen(options.port ?? 0);

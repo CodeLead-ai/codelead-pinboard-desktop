@@ -18,7 +18,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const electronVersion = createRequire(import.meta.url)("electron/package.json").version;
 
-if (!["main.js", "cli.js", "preload.cjs", path.join("shell", "index.html"), path.join("page", "index.html")].every((file) => fs.existsSync(path.join(root, "build", file)))) {
+if (!["main.js", "cli.js", "preload.cjs", "board-preload.cjs", path.join("shell", "index.html"), path.join("page", "index.html")].every((file) => fs.existsSync(path.join(root, "build", file)))) {
   console.error("The app is not built: run `npm run build` here first (npm run pack does it).");
   process.exit(1);
 }
@@ -29,8 +29,8 @@ const iconFile = { darwin: "icon.icns", win32: "icon.ico" }[process.platform];
 const withIcon = iconFile !== undefined && fs.existsSync(path.join(root, "assets", iconFile));
 if (iconFile !== undefined && !withIcon) console.warn(`assets/${iconFile} is missing: the app gets Electron's own icon (run \`npm run icons\`).`);
 
-// What goes into the app's archive: its package.json, the bundled main process, the app's own page and its preload, and the window's icon. The board's page and the command go beside it, as resources.
-const KEEP = new Set(["", "/package.json", "/build", "/build/main.js", "/build/preload.cjs", "/build/icon.png", "/build/shell", ...fs.readdirSync(path.join(root, "build", "shell")).map((name) => `/build/shell/${name}`)]);
+// What goes into the app's archive: its package.json, the bundled main process, the app's own page and its preload, the board page's attachment bridge, and the window's icon. The board's page and the command go beside it, as resources.
+const KEEP = new Set(["", "/package.json", "/build", "/build/main.js", "/build/preload.cjs", "/build/board-preload.cjs", "/build/icon.png", "/build/shell", ...fs.readdirSync(path.join(root, "build", "shell")).map((name) => `/build/shell/${name}`)]);
 
 // The command, as a module of its own: Resources has no package.json to say so.
 const cliFolder = path.join(root, "build", "pinboard-cli");

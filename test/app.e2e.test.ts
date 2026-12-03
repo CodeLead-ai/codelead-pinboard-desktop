@@ -47,6 +47,8 @@ interface Recorded {
   opened: string[];
   copied: string[];
   revealed: string[];
+  openedPaths: string[];
+  filesAsked: number;
 }
 interface StoredWorkspace {
   dir: string;
@@ -309,16 +311,20 @@ describe("the desktop app on a board", () => {
     await page.locator(".tile[data-card='1'] [data-testid='tile-decided']").waitFor({ timeout: 10_000 });
   });
 
-  it("runs the board's page as a plain browser page (no Node, sandboxed, no preload), and the app's page with one bridge and no Node", async () => {
+  it("runs the board's page as a plain browser page (no Node, sandboxed) with the attachment bridge alone, and the app's page with one bridge and no Node", async () => {
     expect(await page.evaluate(() => [typeof (globalThis as Record<string, unknown>).require, typeof (globalThis as Record<string, unknown>).process, typeof (globalThis as Record<string, unknown>).module])).toEqual([
       "undefined",
       "undefined",
       "undefined"
     ]);
     expect(await page.evaluate(() => typeof (globalThis as Record<string, unknown>).pinboard)).toBe("undefined");
+    // The board page's one bridge: the package's window.pinboardHost, four functions, nothing else.
+    expect(await page.evaluate(() => Object.keys((globalThis as unknown as { pinboardHost?: Record<string, unknown> }).pinboardHost ?? {}).sort())).toEqual(["openFile", "pathOfFile", "pickFiles", "showInFolder"]);
+    expect(await page.evaluate(() => typeof (globalThis as Record<string, unknown>).ipcRenderer)).toBe("undefined");
     const preferences = await driven.hook<Record<string, unknown>>("preferences");
     expect(preferences).toMatchObject({ contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true });
     expect(preferences.preload).toBeUndefined();
+    expect(await driven.hook<Record<string, unknown>>("boardPreferences")).toMatchObject({ contextIsolation: true, nodeIntegration: false, sandbox: true, preload: "board-preload.cjs" });
     const sandboxed = await app.evaluate(({ app: electronApp, webContents }) => {
       const pid = webContents
         .getAllWebContents()
@@ -354,13 +360,13 @@ describe("the desktop app on a board", () => {
     expect(at.windows).toBe(1);
   });
 
-  it("opens a card's file in the editor through the system (the page's vscode://file link)", async () => {
-    const attachment = page.getByTestId("panel-attachments").getByRole("link", { name: "docs/plan.md:3" });
+  it("opens a card's text file in the editor through the system (the editor's vscode://file link), asked through the bridge", async () => {
+    const attachment = page.getByTestId("panel-attachments").getByTestId("attachment-open");
     await attachment.waitFor();
-    const href = (await attachment.getAttribute("href")) ?? "";
-    expect(href).toMatch(/^vscode:\/\/file\/.+\/docs\/plan\.md:3$/);
+    expect(await attachment.textContent()).toBe("plan.md");
     await attachment.click({ noWaitAfter: true });
-    await until(() => driven.recorded(), (seen) => seen.opened.includes(href), "the editor link handed to the system");
+    const seen = await until(() => driven.recorded(), (current) => current.opened.some((url) => /^vscode:\/\/file\/.+\/docs\/plan\.md:3$/.test(url)), "the editor link handed to the system");
+    expect(seen.openedPaths).toEqual([]);
     expect(new URL((await boardAt()).url).origin).toBe(new URL(boardUrl).origin);
   });
 

@@ -24,8 +24,9 @@ import {
   type WebContents,
   type WebPreferences
 } from "electron";
-import { boardContext, defaultParticipants, projectNameRefusal, readBoardConfig, workspaceOf, type Participant } from "@codelead/pinboard/core";
+import { boardContext, defaultParticipants, getCard, parseCardId, projectNameRefusal, readBoardConfig, workspaceOf, type Participant } from "@codelead/pinboard/core";
 import { AGENTS, agentOf, blockFileOf } from "./agents.js";
+import { attachmentOfCard, fileOfAttachment, openAction, type AttachmentRef } from "./attachments.js";
 import { blockText } from "./agentWords.js";
 import { folderFromArgv } from "./arguments.js";
 import { checkBoardFolder } from "./boardFolder.js";
@@ -75,10 +76,14 @@ import { defaultProjectName, rootOfBoard, shownPath, StoreRefusal, WorkspaceStor
  * workspace, Manage and the `pinboard` command are steps inside the window (the app's page), which
  * covers the board while one is open: nothing is written before the step that says what will be.
  *
- * The board's view is a plain browser of that one origin: no preload, no Node, sandboxed; whatever
- * would take it elsewhere is refused there and handed to the system (navigation.ts). The app's page
- * is another plain browser, of the app's own scheme (pinboard-app://shell), in a session of its own,
- * with one preload bridge to the main process (preload.ts; every call checked here).
+ * The board's view is a plain browser of that one origin: no Node, sandboxed; whatever would take it
+ * elsewhere is refused there and handed to the system (navigation.ts). Its one preload
+ * (boardPreload.ts) gives the page the package's attachment bridge, `window.pinboardHost`, and nothing
+ * else: the file dialog, a dropped file's path, and opening or showing an attachment, which this
+ * process finds itself from the card and refuses for anything that is not an attachment of a card of
+ * the open board (attachments.ts). The app's page is another plain browser, of the app's own scheme
+ * (pinboard-app://shell), in a session of its own, with one preload bridge to the main process
+ * (preload.ts; every call checked here).
  *
  * PINBOARD_DESKTOP_TEST=1 (the end-to-end test only) keeps the app's files in
  * PINBOARD_DESKTOP_USER_DATA, shows paths under PINBOARD_DESKTOP_HOME and puts the `pinboard` command
@@ -112,14 +117,20 @@ protocol.registerSchemesAsPrivileged([{ scheme: SHELL_SCHEME, privileges: { stan
 interface Outside {
   tell(message: string, detail: string): Promise<void>;
   chooseFolder(parent: BrowserWindow | undefined, start: string | undefined): Promise<string | undefined>;
+  /** The system's file dialog for attachments: files only, several allowed. */
+  chooseFiles(parent: BrowserWindow | undefined): Promise<string[]>;
   openExternal(url: string): void;
+  /** Opens a document, an image or a folder with the system's program for it (attachments.ts decides what may be opened). */
+  openPath(file: string): Promise<string>;
   copy(text: string): void;
   reveal(folder: string): void;
 }
 
-const recorded = { told: [] as Array<{ message: string; detail: string }>, asked: 0, opened: [] as string[], copied: [] as string[], revealed: [] as string[] };
+const recorded = { told: [] as Array<{ message: string; detail: string }>, asked: 0, opened: [] as string[], copied: [] as string[], revealed: [] as string[], openedPaths: [] as string[], filesAsked: 0 };
 /** The folders the test's folder dialog answers with, in turn (Cancel when there is none). */
 const testFolders: Array<string | null> = [];
+/** The files the test's file dialog answers with, in turn (Cancel when there is none). */
+const testFiles: Array<string[] | null> = [];
 
 const outside: Outside = TEST
   ? {
@@ -128,7 +139,15 @@ const outside: Outside = TEST
         recorded.asked += 1;
         return testFolders.shift() ?? undefined;
       },
+      chooseFiles: async () => {
+        recorded.filesAsked += 1;
+        return testFiles.shift() ?? [];
+      },
       openExternal: (url) => void recorded.opened.push(url),
+      openPath: async (file) => {
+        recorded.openedPaths.push(file);
+        return "";
+      },
       copy: (text) => void recorded.copied.push(text),
       reveal: (folder) => void recorded.revealed.push(folder)
     }
@@ -150,9 +169,15 @@ const outside: Outside = TEST
         const result = parent?.isVisible() ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
         return result.canceled ? undefined : result.filePaths[0];
       },
+      chooseFiles: async (parent) => {
+        const options: OpenDialogOptions = { title: "Attach files", buttonLabel: "Attach", properties: ["openFile", "multiSelections"] };
+        const result = parent?.isVisible() ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+        return result.canceled ? [] : result.filePaths;
+      },
       openExternal: (url) => {
         shell.openExternal(url).catch((error: unknown) => log(`Pinboard: could not open ${url}: ${error instanceof Error ? error.message : String(error)}`));
       },
+      openPath: (file) => shell.openPath(file),
       copy: (text) => clipboard.writeText(text),
       reveal: (folder) => shell.showItemInFolder(folder)
     };
@@ -172,6 +197,9 @@ const PREFERENCES: WebPreferences = {
   // macOS checks spelling with the system's own checker; elsewhere Chromium may download dictionaries.
   spellcheck: MAC
 };
+
+/** The board's view: the same plain browser, with the attachment bridge as its one preload (boardPreload.ts). */
+const boardPreferences = (): WebPreferences => ({ ...PREFERENCES, preload: path.join(appRoot(), "build", "board-preload.cjs") });
 
 interface OpenBoard {
   dir: string;
@@ -404,7 +432,7 @@ function createWindow(): BrowserWindow {
   });
   created.on("focus", () => refreshClosed());
 
-  const view = new WebContentsView({ webPreferences: { ...PREFERENCES } });
+  const view = new WebContentsView({ webPreferences: boardPreferences() });
   view.setBackgroundColor(darkGround());
   view.setVisible(false);
   view.webContents.on("page-title-updated", (_event, title) => {
@@ -671,7 +699,16 @@ async function openNow(dir: string, project?: string): Promise<boolean> {
   let opened: BoardSession;
   try {
     const port = readAppState().port;
-    opened = await startBoardSession({ dir: checked.dir, pageDir: pageDir(), ...(port ? { port } : {}), log });
+    const known = workspace?.dir ?? checked.dir;
+    opened = await startBoardSession({
+      dir: checked.dir,
+      pageDir: pageDir(),
+      ...(port ? { port } : {}),
+      log,
+      // The workspace's projects, wherever their folders are: a file in any of them is attached in the workspace's form.
+      projects: () => store.find(known)?.projects ?? [],
+      ...(TEST ? { home: HOME } : {})
+    });
   } catch (error) {
     trayState = { kind: "none" };
     setContent({ kind: "problem", title: `${checked.name} cannot be opened`, reason: homeWords(message(error)), ...(workspace ? { id: workspace.dir } : {}) });
@@ -1138,6 +1175,93 @@ ipcMain.handle(CALL, async (event, method: unknown, ...args: unknown[]) => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// The board page's bridge (boardPreload.ts): the file dialog, and opening or showing an attachment
+
+const HOST_PICK = "pinboard-host:pick";
+const HOST_OPEN = "pinboard-host:open";
+const HOST_REVEAL = "pinboard-host:reveal";
+const NOT_AN_ATTACHMENT = "That is not an attachment of a card on this board.";
+
+/** True when a call comes from the board's view, from the open board's own origin, in its main frame. */
+function fromBoard(event: IpcMainInvokeEvent): boolean {
+  if (!boardView || !board || event.sender !== boardView.webContents) return false;
+  const frame = event.senderFrame;
+  if (!frame || frame.parent !== null) return false;
+  try {
+    return new URL(frame.url).origin === board.session.origin;
+  } catch {
+    return false;
+  }
+}
+
+function refFrom(value: unknown): AttachmentRef | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const entry = value as Record<string, unknown>;
+  if ((typeof entry.card !== "string" && typeof entry.card !== "number") || typeof entry.attachment !== "string" || entry.attachment === "") return undefined;
+  if (entry.index !== undefined && (typeof entry.index !== "number" || !Number.isInteger(entry.index) || entry.index < 0)) return undefined;
+  return { card: entry.card, attachment: entry.attachment, ...(typeof entry.index === "number" ? { index: entry.index } : {}) };
+}
+
+/**
+ * The file of an attachment the page named: the card read through the package's core, the
+ * attachment found on it by its label (and its place in the list), its file found by the package's
+ * rules (the repository, the workspace's projects, the home folder, the board's copies). Never a path
+ * from the page. Anything else is refused, in words.
+ */
+function attachmentFile(value: unknown): { file: string; folder: boolean; lines?: string } | { words: string } {
+  const ref = refFrom(value);
+  if (!ref || !board) return { words: NOT_AN_ATTACHMENT };
+  try {
+    const ctx = boardContext({ dir: board.dir, ...(TEST ? { home: HOME } : {}) });
+    const id = parseCardId(String(ref.card));
+    if (id === undefined) return { words: NOT_AN_ATTACHMENT };
+    const attachment = attachmentOfCard(getCard(ctx, id).card.attachments, ref);
+    if (!attachment) return { words: NOT_AN_ATTACHMENT };
+    const { config } = readBoardConfig(ctx.dir);
+    const places = { root: ctx.root, workspace: workspaceOf(ctx.root, config), home: ctx.home, projects: store.find(board.dir)?.projects ?? [], board: ctx.dir };
+    const found = fileOfAttachment(places, attachment);
+    if ("words" in found) return found;
+    return { ...found, ...(attachment.lines ? { lines: attachment.lines } : {}) };
+  } catch {
+    return { words: NOT_AN_ATTACHMENT };
+  }
+}
+
+ipcMain.handle(HOST_PICK, async (event) => {
+  if (!fromBoard(event)) throw new Error("Refused: only the board's page may ask.");
+  return outside.chooseFiles(window);
+});
+
+ipcMain.handle(HOST_OPEN, async (event, value: unknown) => {
+  if (!fromBoard(event)) throw new Error("Refused: only the board's page may ask.");
+  const found = attachmentFile(value);
+  if ("words" in found) return { done: false, words: found.words };
+  const action = openAction(found.file, found.folder, found.lines);
+  switch (action.kind) {
+    case "open": {
+      const problem = await outside.openPath(action.file);
+      return problem ? { done: false, words: problem } : { done: true };
+    }
+    case "editor":
+      outside.openExternal(action.href);
+      return { done: true };
+    case "reveal":
+      outside.reveal(action.file);
+      return { done: true, ...(action.words ? { words: action.words } : {}) };
+    case "refused":
+      return { done: false, words: action.words };
+  }
+});
+
+ipcMain.handle(HOST_REVEAL, async (event, value: unknown) => {
+  if (!fromBoard(event)) throw new Error("Refused: only the board's page may ask.");
+  const found = attachmentFile(value);
+  if ("words" in found) return { done: false, words: found.words };
+  outside.reveal(found.file);
+  return { done: true };
+});
+
+// ---------------------------------------------------------------------------------------------
 // Start and quit
 
 /** True once the first workspace is open (or the list shown): macOS's `activate` comes at launch too. */
@@ -1183,6 +1307,10 @@ if (TEST) {
     answerFolder: (folder: string | null) => {
       testFolders.push(folder);
     },
+    /** The files the next file dialog (Choose files… on a card) answers with (null: Cancel). */
+    answerFiles: (files: string[] | null) => {
+      testFiles.push(files);
+    },
     workspaces: () => JSON.parse(JSON.stringify(store.list())) as Workspace[],
     shellState: () => JSON.parse(JSON.stringify(shellState())) as ShellState,
     boardShown: () => (boardView ? { visible: boardView.getVisible(), bounds: boardView.getBounds() } : null),
@@ -1193,6 +1321,11 @@ if (TEST) {
       return icon ? icon.getSize() : null;
     },
     preferences: () => ({ ...PREFERENCES }),
+    /** The board view's own preferences (its preload: the attachment bridge). */
+    boardPreferences: () => {
+      const held = boardPreferences();
+      return { ...held, preload: held.preload ? path.basename(held.preload) : null };
+    },
     applicationMenu: () => Menu.getApplicationMenu()?.items.map((item) => ({ label: item.label, items: item.submenu?.items.map((entry) => entry.label) ?? [] })) ?? []
   };
 }
