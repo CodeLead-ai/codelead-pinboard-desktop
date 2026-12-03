@@ -156,6 +156,8 @@ your answer the next time it runs `pinboard check --as claude`.
 Open a card. Its **Attachments** show one tile per file: its name, where it is ("my-app · docs/",
 "home folder · Documents/", "in the board"), and "not here" when the file is not on this computer.
 
+![A card with five attachments: two files in projects, three from the home folder. Each tile has its name, its place, and buttons to copy it into the board, show it in its folder, and remove it.](docs/pictures/attachments.png)
+
 - **To attach:** click **Choose files…**, drag files from Finder onto the card, or paste them (a
   file copied in Finder, or a file's full path, one per line).
 - **A file in one of the workspace's projects** is linked where it is, even when that project's
@@ -168,6 +170,12 @@ Open a card. Its **Attachments** show one tile per file: its name, where it is (
   instead, and says so.
 - **The folder button** shows the file in Finder. **×** takes the attachment off the card (the file
   itself stays where it is; a copy in the board goes with it).
+- **A copy is committed with your project, so it has rules.** At most 25 MB; from 5 MB the app
+  shows the size and asks first. A text file is checked for secrets before it is copied, as a
+  card's text is. A folder cannot be copied.
+- **Your agents see the attachments too.** `pinboard show <card>` lists each file with its place
+  on this computer, and an agent can attach one itself with `pinboard set <card> --attach <file>`
+  (add `--copy` for a copy).
 
 The board's page can ask the app for exactly four things: the file dialog, a dropped file's place,
 and to open or show an attachment. The app reads the card itself to find the file, and does
