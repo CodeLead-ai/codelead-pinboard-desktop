@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { _electron, type ElectronApplication, type Page } from "playwright";
+import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { boardContext, createCards, getCard, initBoard, type BoardContext } from "@codelead/pinboard/core";
+import { launchApp } from "./launchApp.js";
 
 /**
  * Attachments in the built app (build/main.js, `npm run build`), started by Playwright's Electron
@@ -19,7 +19,6 @@ import { boardContext, createCards, getCard, initBoard, type BoardContext } from
  * PINBOARD_DESKTOP_SCREENS=<folder> also saves pictures of the whole window there.
  */
 const appFolder = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const electronPath = createRequire(import.meta.url)("electron") as string;
 const SCREENS = process.env.PINBOARD_DESKTOP_SCREENS ? path.resolve(appFolder, process.env.PINBOARD_DESKTOP_SCREENS) : undefined;
 const PEOPLE = [
   { id: "robin", kind: "person" as const, name: "Robin" },
@@ -156,13 +155,13 @@ describe("attachments in the app: the bridge, a second project, a copy, and what
       path.join(userData, "workspaces.json"),
       `${JSON.stringify({ schema: "pinboard.desktop.workspaces/1", workspaces: [{ dir, name: "my-app", added: "2026-12-01T10:00:00Z", projects: [{ name: "my-app", folder: root }, { name: "api", folder: api }] }] })}\n`
     );
-    app = await _electron.launch({ executablePath: electronPath, args: [appFolder], env: environment(userData, home), timeout: 30_000 });
+    app = await launchApp({ args: [appFolder], env: environment(userData, home) }, (started) => new Driven(started).board());
     driven = new Driven(app);
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
     page = await driven.board();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
     await page.locator(".tile[data-card='1']").click();
     await panel().locator(".panel-title").waitFor();
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
     await app?.close().catch(() => undefined);

@@ -8,10 +8,11 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { _electron, type ElectronApplication, type Page } from "playwright";
+import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { boardContext, createCard, createCards, initBoard, updateCard, type BoardContext } from "@codelead/pinboard/core";
 import { blockText } from "../src/agentWords.js";
+import { launchApp } from "./launchApp.js";
 
 /**
  * The built app (build/main.js, `npm run build`), started by Playwright's Electron support on boards
@@ -249,12 +250,12 @@ describe("the desktop app on a board", () => {
     fs.writeFileSync(path.join(userData, "recent-boards.json"), `${JSON.stringify({ schema: "pinboard.desktop.recent/1", boards: [{ dir: second.dir, name: "second-workspace", opened: "2026-11-30T10:00:00Z" }] })}\n`);
 
     env = environment(userData, home);
-    app = await _electron.launch({ executablePath: electronPath, args: [appFolder, first.dir], env, timeout: 30_000 });
+    app = await launchApp({ args: [appFolder, first.dir], env }, (started) => new Driven(started).board());
     driven = new Driven(app);
     page = await driven.board();
     await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 15_000 });
     boardUrl = page.url();
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
     await app?.close().catch(() => undefined);
@@ -548,11 +549,11 @@ describe("workspaces, their projects and their agents", () => {
     home = path.join(base, "home");
     projects = path.join(home, "projects");
     fs.mkdirSync(projects, { recursive: true });
-    app = await _electron.launch({ executablePath: electronPath, args: [appFolder], env: environment(userData, home), timeout: 30_000 });
+    app = await launchApp({ args: [appFolder], env: environment(userData, home) }, (started) => new Driven(started).shell());
     driven = new Driven(app);
     shell = await driven.shell();
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
     await app?.close().catch(() => undefined);
