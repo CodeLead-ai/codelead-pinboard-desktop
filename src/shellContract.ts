@@ -1,5 +1,6 @@
 import type { FirstMessage } from "./agents.js";
 import type { PathAdvice } from "./launcher.js";
+import type { BlockChange } from "./markedBlock.js";
 import type { Preview } from "./workspaceSetup.js";
 
 /**
@@ -74,15 +75,36 @@ export interface NewWorkspaceInput {
   launcher: boolean;
 }
 
-export interface LauncherInfo {
-  state: "missing" | "ours" | "foreign";
-  /** The app's own, as it would write it now (not another copy's). */
-  current: boolean;
+/** Where the `pinboard` command goes, and how terminals find it there (commandPlace.ts), with paths as the page shows them. */
+export interface CommandPlanShown {
   fileShown: string;
   dirShown: string;
-  /** Whether a terminal finds it: true, false, or unknown (the PATH could not be read). */
-  onPath: boolean | "unknown";
+  /** "path": the folder is one the terminal already searches; "line": the app's line in a settings file; "advice": a line the person adds. */
+  how: "path" | "line" | "advice";
+  /** The block the app writes (or wrote: change "same") in the settings file, when `how` is "line". */
+  line?: { fileShown: string; block: string; change: BlockChange };
+  /** The line to copy, when `how` is "advice". */
   advice?: PathAdvice;
+  /** Why the app does not add the line itself. */
+  adviceReason?: string;
+}
+
+export interface LauncherInfo {
+  plan: CommandPlanShown;
+  /** The app's command as it is: where, whether it is as this copy writes it, whether a terminal opened now finds it (true, false, or unknown: the PATH could not be read). */
+  installed?: { fileShown: string; dirShown: string; current: boolean; found: boolean | "unknown"; via?: "path" | "line" };
+  /** The command runs another copy of the app that still exists, and this copy (run from its sources) leaves it so: that copy's runtime. */
+  otherCopy?: string;
+  /** A `pinboard` that is not the app's where the app's would go: it stays as it is. */
+  foreign?: string;
+  /** A `pinboard` that is not the app's, earlier on the PATH: a terminal runs that one. */
+  shadow?: string;
+  /** The lines the app added to settings files. */
+  lines: Array<{ fileShown: string; block: string }>;
+  /** When the app last repaired its command at start (a date, YYYY-MM-DD), and why. */
+  repaired?: { on: string; why: "moved" | "another-copy" };
+  /** What Install would do: install it, or repair it (write it again, move it, add the line). */
+  action?: "install" | "repair";
 }
 
 export interface Result {
@@ -93,6 +115,8 @@ export interface Result {
   failed: string[];
   messages: FirstMessage[];
   launcher?: LauncherInfo;
+  /** The settings file the app added its line to, now (so terminals opened before do not find the command yet). */
+  lineAdded?: string;
 }
 
 export interface ProjectAgent {
@@ -150,6 +174,8 @@ export interface ShellMethods {
   copy(text: string): void;
   launcher(): LauncherInfo;
   installLauncher(): Result;
+  removeLauncherLine(): Result;
+  removeLauncher(): Result;
   cover(covered: boolean): void;
   collapse(collapsed: boolean): void;
 }

@@ -7,7 +7,8 @@ import { startBoardSession } from "../src/boardSession.js";
 import { readCounts } from "../src/boardWatch.js";
 import { blockText } from "../src/agentWords.js";
 import { countsOfClosedBoard } from "../src/closedCounts.js";
-import { launcherPlace, launcherText } from "../src/launcher.js";
+import { CommandRecord, commandSetting } from "../src/commandPlace.js";
+import { launcherText } from "../src/launcher.js";
 import { applyChange, describeChange, firstMessages, guideNamesCodelead, type Change, type SetupContext } from "../src/workspaceSetup.js";
 import { WorkspaceStore } from "../src/workspaces.js";
 import { pageLocation } from "@codelead/pinboard/server";
@@ -36,8 +37,14 @@ describe("what the app writes for a workspace, said first and then written as sa
     web = path.join(home, "projects", "web");
     fs.mkdirSync(web, { recursive: true });
     dir = path.join(web, "docs", "codelead", "board");
-    const place = launcherPlace("linux", home);
-    setup = { store: new WorkspaceStore(path.join(base, "user-data"), "linux"), home, platform: "linux", launcher: { place, text: launcherText({ runtime: "/runtime", cli: "/cli.js", workspaces: "/w.json" }, "linux") } };
+    // No folder of the PATH will do and the shell is one the app does not know: the command goes in ~/.local/bin, with the line to copy (commandPlace.test.ts has the other cases).
+    const setting = commandSetting({ platform: "linux", home, pathValue: path.join(base, "nowhere"), shell: undefined, candidates: [path.join(home, ".local", "bin"), path.join(home, "bin")] });
+    setup = {
+      store: new WorkspaceStore(path.join(base, "user-data"), "linux"),
+      home,
+      platform: "linux",
+      command: { setting, text: launcherText({ runtime: "/runtime", cli: "/cli.js", workspaces: "/w.json" }, "linux"), record: new CommandRecord(path.join(base, "user-data")) }
+    };
   });
   afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
 
@@ -50,7 +57,7 @@ describe("what the app writes for a workspace, said first and then written as sa
     expect(preview.items[2]).toMatchObject({ kind: "block", agent: "codex", fileShown: "~/projects/web/AGENTS.md", change: "create" });
     expect(preview.items[3]).toEqual({ kind: "note", text: "Nothing is written for CodeLead: it reads the board by itself." });
     expect(preview.items[4]).toEqual({ kind: "note", text: "Nothing is written for OpenClaw in this version: it takes part as openclaw." });
-    expect(preview.items[6]).toEqual({ kind: "launcher", fileShown: "~/.local/bin/pinboard", state: "missing", current: false, installs: true });
+    expect(preview.items[6]).toMatchObject({ kind: "launcher", plan: { fileShown: "~/.local/bin/pinboard", dirShown: "~/.local/bin", how: "advice" }, state: "missing", current: false, installs: true });
     expect(fs.readdirSync(web)).toEqual([]);
     expect(setup.store.list()).toEqual([]);
     expect(fs.existsSync(path.join(home, ".local"))).toBe(false);
