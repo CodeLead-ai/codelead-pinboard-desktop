@@ -112,11 +112,18 @@ Paste it into the agent's session, in that project's folder. From then on the no
 agent at the start of every session.
 
 **The `pinboard` command.** Agents reach the board with a command named `pinboard`. The app
-installs it for you, in `~/.local/bin`. You do not install anything with npm.
+installs it for you. You install nothing with npm, and you edit no file.
 
-- If your terminal cannot find the command yet, the app says so and shows one line to copy into
-  your shell's settings file. You do this once.
-- You can install or check the command later under **File → The pinboard Command…**.
+- **Where it goes.** The app first looks for a folder your terminal already searches and that you
+  may write to, such as `~/.local/bin` or Homebrew's folder. The command goes there, and a
+  terminal that is already open finds it at once.
+- **If there is no such folder,** the command goes in `~/.local/bin`, and the app adds one line to
+  your shell's settings file so that terminals find it. The line sits between two marker lines.
+  You see it in "What will be written" before anything is written. Terminals you open from then
+  on find `pinboard`; a terminal that was already open needs to be opened again.
+- **If you move the app,** the command repairs itself the next time the app starts.
+- **File → The pinboard Command…** shows where the command is and whether terminals find it. You
+  can remove the line, or the command, from there. Nothing else is touched.
 
 **What an agent does with it.** For example, it asks you a question:
 
@@ -202,7 +209,9 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
   - `cursors/`: what each participant has seen. It stays out of git.
 - **Commit the board folder** with the rest of your work. It is part of your project.
 - **The agents' notes** are in each project's `CLAUDE.md` or `AGENTS.md`, between the marker lines.
-- **The `pinboard` command** is one small file, `~/.local/bin/pinboard`.
+- **The `pinboard` command** is one small file, in a folder your terminal searches (often
+  `~/.local/bin`). If the app had to add a line to your shell's settings file, that line is there
+  too, between two marker lines.
 - **The app's own files** are in its data folder (on macOS,
   `~/Library/Application Support/Pinboard`): your workspaces, the folders of their projects, and
   the window's size and place. They never go into your project.
@@ -216,8 +225,8 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
 | "Cannot be read" on a workspace's row | A file of its board is broken, often `board.json`. | Open the workspace: the app says what is wrong. Fix the file, then **Try again**. |
 | "… cannot be opened", beside the list | The board's server did not start, or the folder is gone. | **Try again**, or remove the workspace from the list and add its folder again. |
 | "That folder is not a board" | You gave the app a file, not a folder. | Choose a folder. |
-| "A terminal does not find pinboard yet" | `~/.local/bin` is not in your terminal's search path. | Copy the line the app shows into your shell's settings file. Open a new terminal. |
-| The agent says `pinboard: command not found` | The same, in the agent's terminal. | The same. Then start a new session of the agent. |
+| The agent says `pinboard: command not found` | Its terminal was open before the command was installed, or the command is gone. | Start a new session of the agent. If it stays, open **File → The pinboard Command…**: it says what is wrong, with **Install the pinboard command** or **Repair**. |
+| The command's screen shows a line to copy | The app could not add the line itself: an unknown shell, or a settings file it may not change. | Copy the line into your shell's settings file. Open a new terminal. |
 | macOS will not open a copy of the app that someone sent you | The app is not signed yet. | **System Settings → Privacy & Security**, find the message about Pinboard, click **Open Anyway**. An app you built yourself opens normally. |
 
 ## Working on the app
