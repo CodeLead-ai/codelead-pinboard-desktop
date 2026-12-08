@@ -276,8 +276,8 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
   Apple silicon and Intel, signed, checked by Apple, as a `.dmg` and a `.zip`, with their checksums.
   It needs a "Developer ID Application" certificate in the keychain and a notary profile made with
   `xcrun notarytool store-credentials`. `--sign-only` stops before Apple's check. It publishes nothing.
-- **The Windows download** is made on a Windows machine, by hand: [docs/releasing-windows.md](docs/releasing-windows.md)
-  has the steps, the list of what to try, and the form of the report.
+- **The Windows download** is made on a Windows machine: `$env:PINBOARD_PACK_ARCH = "x64"`, then `npm run pack`, makes
+  `out\Pinboard-win32-x64`. It is not signed.
 - **The agents' words** are all in `src/agentWords.ts`. The list of agents is `src/agents.ts`:
   a new agent is one entry there.
 - **The icon.** `assets/icon.svg` is the one source. `npm run icons` makes the `.png`, `.icns`
