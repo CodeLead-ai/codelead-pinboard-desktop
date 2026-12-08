@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { defaultProjectName, parseWorkspaces, projectNameProblem, rootOfBoard, shownPath, StoreRefusal, WorkspaceStore, workspacesFromRecent, WORKSPACES_FILE } from "../src/workspaces.js";
+import { boardFolderIn, defaultProjectName, parseWorkspaces, projectNameProblem, rootOfBoard, shownPath, StoreRefusal, WorkspaceStore, workspacesFromRecent, WORKSPACES_FILE } from "../src/workspaces.js";
 
 const board = (root: string): string => path.join(root, "docs", "codelead", "board");
 
@@ -122,6 +122,10 @@ describe("reading the list and naming projects", () => {
 
   it("finds the folder that holds a board, and names a project after its folder by the package's rule", () => {
     expect(rootOfBoard(board(path.resolve("/work/web")))).toBe(path.resolve("/work/web"));
+    expect(rootOfBoard(path.join(path.resolve("/work/shop"), "docs", "pinboard"))).toBe(path.resolve("/work/shop"));
+    expect(boardFolderIn(path.resolve("/work/shop"), path.join(path.resolve("/work/shop"), "docs", "pinboard"))).toBe("docs/pinboard");
+    expect(boardFolderIn(path.resolve("/work/web"), board(path.resolve("/work/web")))).toBe("docs/codelead/board");
+    expect(boardFolderIn(path.resolve("/work/api"), board(path.resolve("/work/web")))).toBeUndefined();
     expect(defaultProjectName("/work/My App!")).toBe("My-App");
     expect(defaultProjectName("/work/.hidden")).toBe("hidden");
     expect(projectNameProblem("web")).toBeUndefined();

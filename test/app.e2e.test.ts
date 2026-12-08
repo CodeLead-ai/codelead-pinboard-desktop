@@ -70,14 +70,24 @@ async function until<T>(read: () => Promise<T> | T, done: (value: T) => boolean,
   return last;
 }
 
-function makeBoard(base: string, name: string, boardName = `${name}-workspace`): { root: string; dir: string; ctx: BoardContext } {
+/**
+ * A repository with a board made by the package's core: in docs/codelead/board, where boards were made
+ * before (the default here, so that the boards of the first tests are such boards), or in another
+ * folder (docs/pinboard, where `pinboard init` and the app make one now).
+ */
+function makeBoard(
+  base: string,
+  name: string,
+  boardName = `${name}-workspace`,
+  options: { folder?: string; participants?: typeof PEOPLE; command?: string } = {}
+): { root: string; dir: string; ctx: BoardContext } {
   const root = path.join(base, name);
   fs.mkdirSync(path.join(root, ".git"), { recursive: true });
   fs.mkdirSync(path.join(root, "docs"), { recursive: true });
   fs.writeFileSync(path.join(root, "docs", "plan.md"), "# The plan\n\nTwo options.\n");
-  const dir = path.join(root, "docs", "codelead", "board");
+  const dir = path.join(root, ...(options.folder ?? "docs/codelead/board").split("/"));
   const ctx = boardContext({ dir, root });
-  initBoard(ctx, { name: boardName, participants: PEOPLE });
+  initBoard(ctx, { name: boardName, participants: options.participants ?? PEOPLE, ...(options.command ? { command: options.command } : {}) });
   return { root, dir, ctx };
 }
 
@@ -490,6 +500,22 @@ describe("the desktop app on a board", () => {
     expect((await driven.shownBoard())?.name).toBe("second-workspace");
   });
 
+  it("does not pick a board in a folder that holds two (docs/pinboard and docs/codelead/board): it says so, and how to choose; nothing is written", async () => {
+    const both = makeBoard(base, "both", "both-new", { folder: "docs/pinboard" });
+    makeBoard(base, "both", "both-old");
+    const before = snapshot(both.root);
+    const told = (await driven.recorded()).told.length;
+    expect(await startAgain(both.root)).toBe(0);
+    const seen = await until(() => driven.recorded(), (current) => current.told.length > told, "the two boards said");
+    expect(seen.told.at(-1)).toEqual({
+      message: "That folder holds two boards",
+      detail: `${both.root} holds two boards, in docs/pinboard and docs/codelead/board. The app opens one board per workspace and does not pick one by itself. Choose the folder of the board you want (docs/pinboard or docs/codelead/board inside it) with Add an existing folder. To stop this question, keep one board: move the folder of the other out of the project.`
+    });
+    expect(snapshot(both.root)).toEqual(before);
+    expect((await driven.workspaces()).some((entry) => entry.name.startsWith("both"))).toBe(false);
+    expect((await driven.shownBoard())?.name).toBe("second-workspace");
+  });
+
   it("keeps its workspaces in its own user-data folder, made once from the old recent boards, never in a board's", async () => {
     const stored = JSON.parse(fs.readFileSync(path.join(userData, "workspaces.json"), "utf8")) as { migratedFrom?: string; workspaces: StoredWorkspace[] };
     expect(stored.migratedFrom).toBe("recent-boards.json");
@@ -564,6 +590,16 @@ describe("workspaces, their projects and their agents", () => {
   };
   const answerFolder = (folder: string | null): Promise<void> => driven.hook("answerFolder", folder);
   const store = async (name: string): Promise<StoredWorkspace> => (await driven.workspaces()).find((entry) => entry.name === name)!;
+  /** Every text of the app's page a newcomer reads, gathered screen by screen: none may name CodeLead, which this computer does not have. */
+  const newcomerTexts: Array<{ screen: string; text: string }> = [];
+  const readScreen = async (screen: string, page: Page = shell): Promise<void> => {
+    const text = String(
+      await page.evaluate(
+        `[document.body.innerText, ...[...document.querySelectorAll("[title], [aria-label], [placeholder], [alt]")].flatMap((element) => ["title", "aria-label", "placeholder", "alt"].map((name) => element.getAttribute(name) ?? ""))].join("\\n")`
+      )
+    );
+    newcomerTexts.push({ screen, text });
+  };
 
   /** The person's own settings file before the app adds its line, and the line the app adds (zsh, ~/.local/bin). */
   const MY_SETTINGS = "# my settings\nexport EDITOR=vim\n";
@@ -596,6 +632,7 @@ describe("workspaces, their projects and their agents", () => {
   it("starts with an empty list and says what a workspace is, with New workspace and Add an existing folder", async () => {
     await shell.locator(".pd-title", { hasText: "Start with a workspace" }).waitFor({ timeout: 10_000 });
     await shell.locator(".pd-side-empty", { hasText: "None yet." }).waitFor();
+    await readScreen("the empty list");
     expect(await shell.locator("#new-workspace").textContent()).toBe("New workspace");
     expect(await shell.locator("#empty-existing").textContent()).toBe("Add an existing folder");
     expect(await driven.boardVisible()).toBe(false);
@@ -644,6 +681,7 @@ describe("workspaces, their projects and their agents", () => {
     await shell.locator("#empty-new").click();
     await shell.locator(".pd-title", { hasText: "New workspace" }).waitFor();
     await driven.picture("02-new-step-1-empty");
+    await readScreen("New workspace, step 1");
     await shell.locator("#choose-folder").click();
     await shell.locator("#folder-shown", { hasText: "~/projects/my-app" }).waitFor();
     expect(await shell.locator("#workspace-name").inputValue()).toBe("my-app");
@@ -651,17 +689,20 @@ describe("workspaces, their projects and their agents", () => {
     await driven.picture("03-new-step-1-name-and-folder");
     await shell.locator("#flow-next").click();
     await shell.locator(".pd-title", { hasText: "Which agents take part?" }).waitFor();
-    expect(await shell.locator(".pd-choice .pd-choice-name").allTextContents()).toEqual(["Claude Codeclaude", "Codexcodex", "CodeLeadcodelead", "OpenClawopenclaw"]);
+    // No codelead command on this computer: CodeLead is not offered.
+    expect(await shell.locator(".pd-choice .pd-choice-name").allTextContents()).toEqual(["Claude Codeclaude", "Codexcodex", "OpenClawopenclaw"]);
+    await readScreen("New workspace, step 2: the agents");
     await shell.locator("#agent-claude").check();
     await shell.locator("#agent-codex").check();
     await driven.picture("04-new-step-2-agents");
     await shell.locator("#flow-next").click();
     await shell.locator(".pd-title", { hasText: "What will be written" }).waitFor();
     await shell.locator("[data-preview='board']").waitFor();
-    expect(await shell.locator("[data-preview='board'] .pd-file").textContent()).toBe("~/projects/my-app/docs/codelead/board");
+    expect(await shell.locator("[data-preview='board'] .pd-file").textContent()).toBe("~/projects/my-app/docs/pinboard");
+    await readScreen("New workspace, step 3: what will be written");
     expect(await shell.locator("[data-preview='block'][data-agent='claude'] .pd-file").textContent()).toBe("~/projects/my-app/CLAUDE.md");
     expect(await shell.locator("[data-preview='block'][data-agent='codex'] .pd-file").textContent()).toBe("~/projects/my-app/AGENTS.md");
-    const claudeBlock = blockText({ id: "claude", workspace: "my-app", project: "my-app", holdsBoard: true });
+    const claudeBlock = blockText({ id: "claude", workspace: "my-app", project: "my-app", holdsBoard: true, boardFolder: "docs/pinboard" });
     expect(await shell.locator("[data-preview='block'][data-agent='claude'] pre").textContent()).toBe(claudeBlock);
     expect(await shell.locator("[data-preview='launcher'] [data-command-title]").textContent()).toBe("The pinboard command, in ~/.local/bin, and one line added to ~/.zprofile so that terminals find it");
     expect(await shell.locator("[data-preview='launcher'] [data-command-line] .pd-tag").textContent()).toBe("added at the end");
@@ -673,8 +714,9 @@ describe("workspaces, their projects and their agents", () => {
     await shell.locator("#flow-next").click();
     await shell.locator(".pd-title", { hasText: "Send each agent its first message" }).waitFor({ timeout: 10_000 });
 
-    const dir = path.join(myApp, "docs", "codelead", "board");
+    const dir = path.join(myApp, "docs", "pinboard");
     expect(fs.readdirSync(myApp).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "docs"]);
+    expect(fs.readdirSync(path.join(myApp, "docs"))).toEqual(["pinboard"]);
     expect(fs.readdirSync(dir).sort()).toEqual([".gitignore", "AGENTS.md", "board.json", "cursors", "events.jsonl", "items"]);
     const config = JSON.parse(fs.readFileSync(path.join(dir, "board.json"), "utf8")) as { name: string; participants: unknown[] };
     expect(config.name).toBe("my-app");
@@ -685,8 +727,9 @@ describe("workspaces, their projects and their agents", () => {
     ]);
     // The board's guide names the command the app installs.
     expect(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toContain("pinboard check --as <you>");
+    expect(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8")).not.toMatch(/codelead/i);
     expect(fs.readFileSync(path.join(myApp, "CLAUDE.md"), "utf8")).toBe(`${claudeBlock}\n`);
-    expect(fs.readFileSync(path.join(myApp, "AGENTS.md"), "utf8")).toBe(`${blockText({ id: "codex", workspace: "my-app", project: "my-app", holdsBoard: true })}\n`);
+    expect(fs.readFileSync(path.join(myApp, "AGENTS.md"), "utf8")).toBe(`${blockText({ id: "codex", workspace: "my-app", project: "my-app", holdsBoard: true, boardFolder: "docs/pinboard" })}\n`);
     expect(claudeBlock).not.toContain(base);
     expect(fs.readFileSync(launcher(), "utf8")).toContain("# pinboard-desktop-launcher");
     expect((await store("my-app")).projects).toEqual([{ name: "my-app", folder: myApp, createdFiles: ["CLAUDE.md", "AGENTS.md"] }]);
@@ -695,13 +738,14 @@ describe("workspaces, their projects and their agents", () => {
     expect(fs.existsSync(path.join(home, "bin", "pinboard"))).toBe(false);
 
     expect(await shell.locator(".pd-message").count()).toBe(2);
-    expect(await shell.locator(".pd-message[data-agent='claude'] .pd-message-text").textContent()).toBe("Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`.");
+    expect(await shell.locator(".pd-message[data-agent='claude'] .pd-message-text").textContent()).toBe("Read docs/pinboard/AGENTS.md and check the board as claude: run `pinboard check --as claude`.");
+    await readScreen("New workspace, step 4: the first messages");
     // No step for the person: only what stays true for terminals opened before.
     expect(await shell.locator("[data-command-note]").textContent()).toContain("Terminals you open from now on find pinboard; in a terminal that is already open, open a new one.");
     expect(await shell.locator("[data-command-note]").textContent()).toContain("The same for an agent");
     expect(await shell.locator("[data-path-advice]").count()).toBe(0);
     await shell.locator("#first-copy-0").click();
-    expect((await driven.recorded()).copied).toContain("Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`.");
+    expect((await driven.recorded()).copied).toContain("Read docs/pinboard/AGENTS.md and check the board as claude: run `pinboard check --as claude`.");
     await driven.picture("06-new-step-4-first-messages");
     await driven.picture("command-2-step-4-line-added");
 
@@ -709,6 +753,8 @@ describe("workspaces, their projects and their agents", () => {
     await until(() => driven.boardVisible(), (visible) => visible, "the new board beside the list");
     const board = await driven.board();
     await until(() => board.title(), (title) => title === "Pinboard · my-app", "the new board's page");
+    await board.locator(".topbar").waitFor();
+    await readScreen("the new board's page", board);
     await shell.locator(".pd-row[aria-current='true'] .pd-row-name", { hasText: "my-app" }).waitFor();
   });
 
@@ -717,7 +763,7 @@ describe("workspaces, their projects and their agents", () => {
     expect(help.status).toBe(0);
     expect(help.stdout).toContain("where [options]");
     const where = runPinboard(path.join(myApp, "docs"), ["where"]);
-    expect(fs.realpathSync(where.stdout.trim())).toBe(fs.realpathSync(path.join(myApp, "docs", "codelead", "board")));
+    expect(fs.realpathSync(where.stdout.trim())).toBe(fs.realpathSync(path.join(myApp, "docs", "pinboard")));
     const check = runPinboard(myApp, ["check", "--as", "robin"]);
     expect(check.status).toBe(0);
     expect(check.stdout).toContain("robin:");
@@ -743,7 +789,7 @@ describe("workspaces, their projects and their agents", () => {
   });
 
   it("adds a folder that already has a board as a workspace as it is, writing nothing in it", async () => {
-    website = makeBoard(projects, "website", "website");
+    website = makeBoard(projects, "website", "website", { folder: "docs/pinboard" });
     createCards(website.ctx, "robin", [{ type: "decision", title: "Pick the hosting", column: "pinned", fields: { ask: "Static hosting or a server? I recommend static." } }], { tagCreator: false });
     createCards(website.ctx, "claude", [{ type: "question", title: "Which fonts?", description: "@robin which fonts should the pages use?", tags: ["repo:website"] }], { tagCreator: false });
     createCards(website.ctx, "claude", [{ type: "question", title: "Dark mode first?", description: "@robin should the first release have dark mode?", tags: ["repo:website"] }], { tagCreator: false });
@@ -792,7 +838,16 @@ describe("workspaces, their projects and their agents", () => {
     expect(runPinboard(websiteApi, ["list", "--json"]).status).toBe(0);
     await shell.locator("#sub-cancel").click();
     await shell.locator("[data-project='website-api'] .pd-project-name").waitFor();
+    expect(await shell.locator("#manage").textContent()).toContain("~/projects/website/docs/pinboard");
     await driven.picture("09-manage-workspace");
+    await readScreen("Manage");
+    await shell.locator("#add-agent").click();
+    await shell.locator("label.pd-choice[data-agent]").first().waitFor();
+    await readScreen("Manage, Add an agent");
+    // Codex and OpenClaw: Claude Code is on the board already, and CodeLead is not on this computer.
+    expect(await shell.locator("label.pd-choice[data-agent]").evaluateAll((labels) => labels.map((label) => label.getAttribute("data-agent")))).toEqual(["codex", "openclaw"]);
+    await shell.locator("#sub-cancel").click();
+    await shell.locator("[data-project='website-api'] .pd-project-name").waitFor();
   });
 
   it("removes an agent from a workspace: only its note goes, and its participant when nothing on the board names it", async () => {
@@ -811,7 +866,7 @@ describe("workspaces, their projects and their agents", () => {
     await shell.locator("#sub-cancel", { hasText: "Done" }).waitFor();
     expect(fs.readFileSync(path.join(myApp, "CLAUDE.md"), "utf8")).toBe("# My notes\n\nKeep the tests green.\n");
     expect(fs.readFileSync(path.join(myApp, "AGENTS.md"), "utf8")).toBe(codexNote);
-    const participants = (JSON.parse(fs.readFileSync(path.join(myApp, "docs", "codelead", "board", "board.json"), "utf8")) as { participants: Array<{ id: string }> }).participants.map((entry) => entry.id);
+    const participants = (JSON.parse(fs.readFileSync(path.join(myApp, "docs", "pinboard", "board.json"), "utf8")) as { participants: Array<{ id: string }> }).participants.map((entry) => entry.id);
     expect(participants).toEqual(["robin", "codex"]);
     await shell.locator("#sub-cancel").click();
   });
@@ -841,7 +896,7 @@ describe("workspaces, their projects and their agents", () => {
     await shell.locator("#folder-shown", { hasText: "~/projects/quiet" }).waitFor();
     await shell.locator("#flow-next").click();
     await shell.locator("#agent-claude").check();
-    await shell.locator("#agent-codelead").check();
+    await shell.locator("#agent-openclaw").check();
     await shell.locator("#flow-next").click();
     await shell.locator("[data-preview='block']").waitFor();
     await driven.picture("14-new-step-3-dark");
@@ -862,7 +917,7 @@ describe("workspaces, their projects and their agents", () => {
   });
 
   it("says, in the list and beside it, when a workspace cannot be read, and opens it again once it can", async () => {
-    const boardJson = path.join(myApp, "docs", "codelead", "board", "board.json");
+    const boardJson = path.join(myApp, "docs", "pinboard", "board.json");
     const good = fs.readFileSync(boardJson, "utf8");
     fs.writeFileSync(boardJson, "{ broken");
     // Showing the list reads the counts of the workspaces that are not open again.
@@ -899,6 +954,41 @@ describe("workspaces, their projects and their agents", () => {
     expect(fs.readdirSync(path.join(projects, "quiet"))).toEqual([]);
   });
 
+  it("adds a folder whose board was made before, in docs/codelead/board, with CodeLead on it: as it is, writing nothing; Manage shows CodeLead with its command, and the notes name that folder", async () => {
+    const shop = makeBoard(projects, "old-shop", "old-shop", { participants: [...PEOPLE, { id: "codelead", kind: "agent" as const, name: "CodeLead" }], command: "codelead board" });
+    fs.writeFileSync(path.join(shop.root, "CLAUDE.md"), `${blockText({ id: "claude", workspace: "old-shop", project: "old-shop", holdsBoard: true, boardFolder: "docs/codelead/board", codeleadGuide: true })}\n`);
+    const before = snapshot(shop.root);
+    await answerFolder(shop.root);
+    await shell.locator("#new-workspace").click();
+    await shell.locator("#choose-folder").click();
+    await shell.locator("#existing-board", { hasText: "This folder already has a board, old-shop; it will be added as it is." }).waitFor();
+    await shell.locator("#flow-next", { hasText: "Add the workspace" }).click();
+    await until(() => driven.shownBoard(), (shown) => shown?.name === "old-shop", "the earlier board open");
+    expect((await store("old-shop")).dir).toBe(shop.dir);
+    // The board's page offers CodeLead's queue: CodeLead takes part in this board.
+    const board = await driven.board();
+    await board.getByRole("button", { name: "For CodeLead", exact: true }).waitFor({ timeout: 10_000 });
+    await shell.locator(".pd-row[data-workspace='old-shop'] .pd-row-more").click();
+    await shell.locator("#manage .pd-title", { hasText: "old-shop" }).waitFor();
+    expect(await shell.locator("#manage").textContent()).toContain("~/projects/old-shop/docs/codelead/board");
+    // CodeLead keeps everything it had: its row, its line, and the command it runs.
+    expect(await shell.locator(".pd-agent-here[data-agent='codelead'] .pd-agent-here-head").textContent()).toContain("CodeLeadReads the board by itself.");
+    expect(await shell.locator(".pd-agent-here[data-agent='codelead'] .pd-message-text").textContent()).toBe("codelead board check --as codelead");
+    // The note that is there reads the same as the app would write it now: the board's folder where it is.
+    expect(await shell.locator(".pd-agent-here[data-agent='claude'] .pd-agent-here-head").textContent()).toContain("The note is in CLAUDE.md.");
+    expect(await shell.locator(".pd-agent-here[data-agent='claude'] .pd-message-text").textContent()).toBe("Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`.");
+    // Add an agent offers neither CodeLead (it is on the board already) nor anything new of it.
+    await shell.locator("#add-agent").click();
+    await shell.locator("label.pd-choice[data-agent]").first().waitFor();
+    expect(await shell.locator("label.pd-choice[data-agent]").evaluateAll((labels) => labels.map((label) => label.getAttribute("data-agent")))).toEqual(["codex", "openclaw"]);
+    await shell.locator("#sub-cancel").click();
+    await shell.locator("#manage-back").click();
+    expect(snapshot(shop.root)).toEqual(before);
+    expect(fs.existsSync(path.join(shop.root, "docs", "pinboard"))).toBe(false);
+    // The pinboard command finds it from the project, where it is.
+    expect(fs.realpathSync(runPinboard(shop.root, ["where"]).stdout.trim())).toBe(fs.realpathSync(shop.dir));
+  });
+
   it("removes a workspace from the list and keeps every file", async () => {
     const before = snapshot(myApp);
     await shell.locator(".pd-row[data-workspace='my-app'] .pd-row-more").click();
@@ -910,7 +1000,7 @@ describe("workspaces, their projects and their agents", () => {
     expect(snapshot(myApp)).toEqual(before);
     await shell.locator(".pd-row[data-workspace='my-app']").waitFor({ state: "detached" });
     // Outside every workspace now, the pinboard command is the package's own: it finds the board of the repository it is in.
-    expect(fs.realpathSync(runPinboard(myApp, ["where"]).stdout.trim())).toBe(fs.realpathSync(path.join(myApp, "docs", "codelead", "board")));
+    expect(fs.realpathSync(runPinboard(myApp, ["where"]).stdout.trim())).toBe(fs.realpathSync(path.join(myApp, "docs", "pinboard")));
   });
 
   it("shows the truth on File → The pinboard Command…: where it is, the line it added and in which file, the repair; Remove the line, Repair, Remove the command each do what they say", async () => {
@@ -925,6 +1015,7 @@ describe("workspaces, their projects and their agents", () => {
     expect(await shell.locator("#command .pd-danger-zone p").textContent()).toBe("Deletes ~/.local/bin/pinboard, and the line Pinboard added to ~/.zprofile. Nothing else is touched. Your agents cannot reach the board with pinboard until you install it again.");
     expect(await shell.locator("#command-install").count()).toBe(0);
     await driven.picture("command-2-screen-line-added");
+    await readScreen("File, The pinboard Command");
 
     await shell.locator("#command-remove-line").click();
     await shell.locator("[data-command-found='no']").waitFor();
@@ -946,6 +1037,24 @@ describe("workspaces, their projects and their agents", () => {
     expect(await shell.locator("#command-install").textContent()).toBe("Install the pinboard command");
     await shell.locator("#command-close").click();
   });
+
+  it("names CodeLead on none of the screens a newcomer reads, on a computer without the codelead command", () => {
+    expect(newcomerTexts.map((entry) => entry.screen)).toEqual([
+      "the empty list",
+      "New workspace, step 1",
+      "New workspace, step 2: the agents",
+      "New workspace, step 3: what will be written",
+      "New workspace, step 4: the first messages",
+      "the new board's page",
+      "Manage",
+      "Manage, Add an agent",
+      "File, The pinboard Command"
+    ]);
+    for (const { screen, text } of newcomerTexts) {
+      expect(text.length, screen).toBeGreaterThan(40);
+      expect(text, screen).not.toMatch(/codelead/i);
+    }
+  });
 });
 
 describe("the pinboard command on a machine where a folder of the PATH will do", () => {
@@ -966,6 +1075,8 @@ describe("the pinboard command on a machine where a folder of the PATH will do",
     tools = path.join(home, "tools", "bin");
     const brew = path.join(base, "opt", "homebrew", "bin");
     for (const dir of [projects, path.join(home, "bin"), tools, brew]) fs.mkdirSync(dir, { recursive: true });
+    // A computer that has the codelead command, in the person's tools folder: a stand-in the app only looks for, and never runs.
+    fs.writeFileSync(path.join(tools, "codelead"), "#!/bin/sh\n# A stand-in for the codelead command, for a test.\nexit 0\n", { mode: 0o755 });
     // The PATH: a tools folder of the person's (not a place for the command), ~/bin, and a stand-in for /opt/homebrew/bin.
     const env = environment(userData, home, { PINBOARD_DESKTOP_PATH: [tools, path.join(home, "bin"), brew].join(path.delimiter), PINBOARD_DESKTOP_COMMAND_FOLDERS: brew });
     app = await launchApp({ args: [appFolder], env }, (started) => new Driven(started).shell());
@@ -987,15 +1098,23 @@ describe("the pinboard command on a machine where a folder of the PATH will do",
     await shell.locator("#choose-folder").click();
     await shell.locator("#folder-shown", { hasText: "~/projects/demo" }).waitFor();
     await shell.locator("#flow-next").click();
+    // The codelead command is on this computer's PATH: CodeLead is offered, after Codex, as before.
+    await shell.locator(".pd-title", { hasText: "Which agents take part?" }).waitFor();
+    expect(await shell.locator(".pd-choice .pd-choice-name").allTextContents()).toEqual(["Claude Codeclaude", "Codexcodex", "CodeLeadcodelead", "OpenClawopenclaw"]);
     await shell.locator("#agent-claude").check();
+    await shell.locator("#agent-codelead").check();
     await shell.locator("#flow-next").click();
     await shell.locator("[data-preview='launcher'][data-how='path']").waitFor();
+    expect(await shell.locator("[data-preview='board'] .pd-file").textContent()).toBe("~/projects/demo/docs/pinboard");
+    expect(await shell.locator(".pd-note-plain").allTextContents()).toContain("Nothing is written for CodeLead: it reads the board by itself.");
     expect(await shell.locator("[data-preview='launcher'] [data-command-title]").textContent()).toBe("The pinboard command, in ~/bin (a folder your terminal already searches)");
     expect(await shell.locator("[data-preview='launcher'] [data-command-line]").count()).toBe(0);
     await shell.locator("[data-preview='launcher']").evaluate((element) => element.scrollIntoView({ block: "center" }));
     await driven.picture("command-1-step-3-folder-on-path");
     await shell.locator("#flow-next").click();
     await shell.locator(".pd-title", { hasText: "Send each agent its first message" }).waitFor({ timeout: 10_000 });
+    expect(await shell.locator(".pd-message[data-agent='codelead'] .pd-message-text").textContent()).toBe("codelead board check --as codelead");
+    expect((JSON.parse(fs.readFileSync(path.join(demo, "docs", "pinboard", "board.json"), "utf8")) as { participants: Array<{ id: string }> }).participants.map((entry) => entry.id)).toEqual(["robin", "claude", "codelead"]);
     expect(fs.readFileSync(path.join(home, "bin", "pinboard"), "utf8")).toContain("# pinboard-desktop-launcher");
     expect(fs.readdirSync(home).sort()).toEqual(["bin", "projects", "tools"]);
     expect(await shell.locator("[data-command-note]").count()).toBe(0);

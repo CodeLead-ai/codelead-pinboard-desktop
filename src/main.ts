@@ -24,8 +24,8 @@ import {
   type WebContents,
   type WebPreferences
 } from "electron";
-import { boardContext, defaultParticipants, getCard, parseCardId, projectNameRefusal, readBoardConfig, workspaceOf, type Participant } from "@codelead/pinboard/core";
-import { AGENTS, agentOf, blockFileOf } from "./agents.js";
+import { boardContext, defaultParticipants, getCard, NEW_BOARD_FOLDER, parseCardId, projectNameRefusal, readBoardConfig, workspaceOf, type Participant } from "@codelead/pinboard/core";
+import { agentOf, blockFileOf, offeredAgents, offers, type Offer } from "./agents.js";
 import { attachmentOfCard, fileOfAttachment, openAction, type AttachmentRef } from "./attachments.js";
 import { blockText } from "./agentWords.js";
 import { folderFromArgv } from "./arguments.js";
@@ -36,7 +36,7 @@ import { BoardWatch, type WatchResult } from "./boardWatch.js";
 import { countsOfClosedBoard } from "./closedCounts.js";
 import { markPng, type IconStyle } from "./icon.js";
 import { readJsonFile, writeJsonFile } from "./jsonFile.js";
-import { commandInfo, CommandRecord, commandSetting, removeCommand, removeLines, repairLaunchers, type AppSelf, type CommandSetting } from "./commandPlace.js";
+import { commandInfo, CommandRecord, commandSetting, findOnPath, removeCommand, removeLines, repairLaunchers, type AppSelf, type CommandSetting } from "./commandPlace.js";
 import { launcherText, loginShellPath } from "./launcher.js";
 import { hasBlock, readText, realFile, writeBlock } from "./markedBlock.js";
 import { navigationOf, requestAllowed } from "./navigation.js";
@@ -64,7 +64,7 @@ import {
 import { trayWords, type TrayState, type TrayWords } from "./trayWords.js";
 import { MIN_SIZE, parseWindowState, windowPlacement, type WindowState } from "./windowState.js";
 import { applyChange, describeChange, firstMessages, guideNamesCodelead, type Change, type Preview, type SetupContext } from "./workspaceSetup.js";
-import { defaultProjectName, rootOfBoard, shownPath, StoreRefusal, WorkspaceStore, type Workspace } from "./workspaces.js";
+import { boardFolderIn, defaultProjectName, rootOfBoard, shownPath, StoreRefusal, WorkspaceStore, type Workspace } from "./workspaces.js";
 
 /**
  * Pinboard's desktop app: one window, like the desktop apps of the chat assistants. On the left, the
@@ -496,7 +496,8 @@ function shellState(): ShellState {
     rows,
     ...(selected ? { openId: selected } : {}),
     content: shownContent,
-    agents: AGENTS.map((agent) => ({ id: agent.id, name: agent.name, does: agent.does }))
+    // New workspace offers CodeLead only where its command is installed (codeleadCommand): a new board has no CodeLead yet.
+    agents: offeredAgents({ codeleadInstalled: codeleadCommand !== undefined }).map((agent) => ({ id: agent.id, name: agent.name, does: agent.does }))
   };
 }
 
@@ -777,7 +778,7 @@ async function openFolder(folder: string): Promise<void> {
     sendRequest({ kind: "new-workspace", folder: folderInfo(resolved) });
     return;
   }
-  await outside.tell("That folder is not a board", checked.reason);
+  await outside.tell(checked.kind === "two-boards" ? "That folder holds two boards" : "That folder is not a board", homeWords(checked.reason));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -841,6 +842,31 @@ async function launcherInfo(): Promise<LauncherInfo> {
 }
 
 /** At start: the app's own launcher, wherever it is, written again when it runs a copy of the app that is gone (or, packed, another copy). */
+/**
+ * The `codelead` command on the PATH of the person's terminal (the login shell's PATH, as for the
+ * `pinboard` command: an app started from the Finder has a short one), or undefined. The app offers
+ * CodeLead only where it is installed, or on a board that has it (agents.ts, `offers`). Read at start
+ * and again when New workspace or Manage opens; the list is pushed again when it changes.
+ */
+let codeleadCommand: string | undefined;
+
+async function readCodeleadCommand(): Promise<void> {
+  try {
+    const found = findOnPath("codelead", await commandSettingNow());
+    if (found !== codeleadCommand) {
+      codeleadCommand = found;
+      pushState();
+    }
+  } catch (error) {
+    log(`Pinboard: looking for the codelead command: ${message(error)}`);
+  }
+}
+
+/** What decides whether CodeLead is offered here: its command on this computer, and the board's agents. */
+function offerHere(onBoard: readonly string[] = []): Offer {
+  return { codeleadInstalled: codeleadCommand !== undefined, onBoard };
+}
+
 async function repairCommandAtStart(): Promise<void> {
   try {
     const repaired = repairLaunchers(await commandSettingNow(false), launcherWanted(), appSelf());
@@ -926,6 +952,15 @@ function knownAgent(value: unknown): string {
   return id;
 }
 
+/** An agent the app offers here (`offers`): CodeLead only where its command is installed or the board has it already. */
+function offeredAgent(value: unknown, onBoard: readonly string[] = []): string {
+  const id = knownAgent(value);
+  if (!offers({ id }, offerHere(onBoard))) {
+    throw new Refusal("CodeLead is not installed on this computer: the app found no codelead command on your terminal's PATH. Install CodeLead, then open this screen again.");
+  }
+  return id;
+}
+
 function folderInfo(folder: string): FolderInfo {
   const checked = checkBoardFolder(folder);
   const base: FolderInfo = { folder, folderShown: shown(folder), name: path.basename(folder) || "workspace", projectName: defaultProjectName(folder) };
@@ -955,11 +990,12 @@ function workspaceChange(input: NewWorkspaceInput): Change {
   const projectName = text(input.projectName, "The project's name").trim();
   const refusal = projectNameRefusal(projectName);
   if (refusal) throw new Refusal(`${refusal}.`);
-  const agents = [...new Set((Array.isArray(input.agents) ? input.agents : []).map(knownAgent))];
+  const agents = [...new Set((Array.isArray(input.agents) ? input.agents : []).map((agent) => offeredAgent(agent)))];
   const checked = checkBoardFolder(folder);
   if (checked.ok) return { dir: checked.dir, addWorkspace: { name: checked.name, project: { name: projectName, folder: rootOfBoard(checked.dir) } } };
   if (checked.kind !== "no-board") throw new Refusal(checked.reason);
-  const dir = path.join(folder, "docs", "codelead", "board");
+  // A new board goes in docs/pinboard; a folder with a board in docs/codelead/board was added as it is, above.
+  const dir = path.join(folder, ...NEW_BOARD_FOLDER.split("/"));
   return {
     dir,
     newBoard: { name, person: person() },
@@ -1010,6 +1046,7 @@ function details(workspace: Workspace): WorkspaceDetails {
   const workspaceFolder = workspaceOf(ctx.root, config);
   const projects: ProjectDetails[] = workspace.projects.map((project, index) => {
     const holdsBoard = index === 0;
+    const boardFolder = holdsBoard ? boardFolderIn(project.folder, checked.dir) : undefined;
     return {
       name: project.name,
       folder: project.folder,
@@ -1028,7 +1065,7 @@ function details(workspace: Workspace): WorkspaceDetails {
             name: agent.name,
             text: file === undefined ? ("none" as const) : there ? ("present" as const) : ("missing" as const),
             ...(file ? { file } : {}),
-            message: agent.first({ workspace: config.name, project: project.name, holdsBoard, boardDir: workspace.dir })
+            message: agent.first({ workspace: config.name, project: project.name, holdsBoard, boardDir: workspace.dir, ...(boardFolder !== undefined ? { boardFolder } : {}) })
           }
         ];
       })
@@ -1041,7 +1078,9 @@ function details(workspace: Workspace): WorkspaceDetails {
     person: personName(config.participants),
     workspaceFolderShown: shown(workspaceFolder),
     agents: agents.map((entry) => ({ id: entry.id, name: entry.name, known: agentOf(entry.id) !== undefined })),
-    addable: AGENTS.filter((agent) => !agents.some((entry) => entry.id === agent.id)).map((agent) => ({ id: agent.id, name: agent.name, does: agent.does })),
+    addable: offeredAgents(offerHere(agents.map((entry) => entry.id)))
+      .filter((agent) => !agents.some((entry) => entry.id === agent.id))
+      .map((agent) => ({ id: agent.id, name: agent.name, does: agent.does })),
     projects
   };
 }
@@ -1055,6 +1094,7 @@ function personName(participants: Participant[]): string {
 const methods: Record<MethodName, (...args: unknown[]) => unknown> = {
   ready: () => {
     shellReady = true;
+    void readCodeleadCommand();
     const requests = pendingRequests.splice(0);
     return { state: shellState(), requests };
   },
@@ -1069,6 +1109,7 @@ const methods: Record<MethodName, (...args: unknown[]) => unknown> = {
     return openWorkspace(workspace.dir, name);
   },
   chooseFolder: async () => {
+    void readCodeleadCommand();
     const start = store.list()[0]?.projects[0]?.folder;
     const folder = await outside.chooseFolder(window, start ? path.dirname(start) : undefined);
     if (folder === undefined) return null;
@@ -1091,6 +1132,7 @@ const methods: Record<MethodName, (...args: unknown[]) => unknown> = {
     return result;
   },
   details: (id) => {
+    void readCodeleadCommand();
     try {
       return details(workspaceNamed(id));
     } catch (error) {
@@ -1118,7 +1160,9 @@ const methods: Record<MethodName, (...args: unknown[]) => unknown> = {
         const target = path.join(project.folder, file);
         try {
           if (!hasBlock(readText(realFile(target)))) continue;
-          if (writeBlock(target, blockText({ id: agent.id, workspace: name, project: project.name, holdsBoard: index === 0, codeleadGuide: guideNamesCodelead(workspace.dir) })) !== "same") done.push(`${shown(target)}: the note names the new name.`);
+          const boardFolder = index === 0 ? boardFolderIn(project.folder, workspace.dir) : undefined;
+          const block = blockText({ id: agent.id, workspace: name, project: project.name, holdsBoard: index === 0, codeleadGuide: guideNamesCodelead(workspace.dir), ...(boardFolder !== undefined ? { boardFolder } : {}) });
+          if (writeBlock(target, block) !== "same") done.push(`${shown(target)}: the note names the new name.`);
         } catch (error) {
           failed.push(`${shown(target)}: ${message(error)}`);
         }
@@ -1217,7 +1261,7 @@ function projectChange(workspace: Workspace, folderValue: unknown, nameValue: un
 }
 
 function agentChange(workspace: Workspace, agentValue: unknown): Change {
-  const agent = knownAgent(agentValue);
+  const agent = offeredAgent(agentValue, agentsOfBoard(workspace));
   return { dir: workspace.dir, addAgents: [agent], writeText: workspace.projects.map((project) => ({ folder: project.folder, agent })) };
 }
 
@@ -1351,6 +1395,7 @@ async function start(requested: string | undefined): Promise<void> {
   store = new WorkspaceStore(app.getPath("userData"));
   commandRecord = new CommandRecord(app.getPath("userData"));
   await repairCommandAtStart();
+  void readCodeleadCommand();
   collapsed = readAppState().collapsed === true;
   harden(session.defaultSession, (url) => requestAllowed(url, currentOrigin()));
   shellSession = setUpShellSession();

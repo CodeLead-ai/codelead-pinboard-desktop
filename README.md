@@ -64,7 +64,7 @@ you already have, or a new one. The names fill in from the folder; change them i
 **Step 2. Your agents.** Tick the agents that will work with you. You can tick none, and add them
 later.
 
-![Step 2 of New workspace: Claude Code and Codex are ticked; CodeLead and OpenClaw are not. Each agent has one line that says what the app will do for it.](docs/pictures/new-workspace-agents.png)
+![Step 2 of New workspace: Claude Code and Codex are ticked; OpenClaw is not. Each agent has one line that says what the app will do for it.](docs/pictures/new-workspace-agents.png)
 
 **Step 3. What will be written.** The app shows every file it will write, and the full text, before
 it writes anything. **Back** and **Cancel** write nothing.
@@ -73,14 +73,15 @@ it writes anything. **Back** and **Cancel** write nothing.
 
 Click **Create the workspace**. The app then:
 
-- makes the board in your project, in the folder `docs/codelead/board`;
+- makes the board in your project, in the folder `docs/pinboard`;
 - adds a short note for each agent to the file that agent reads (see below);
 - installs the `pinboard` command, which your agents use to reach the board.
 
 **Step 4. The first message.** See the next section.
 
 **You already have a board?** Click **Add an existing folder** instead. The app adds the folder as
-it is and changes nothing in it.
+it is and changes nothing in it. The board can be in `docs/pinboard`, or in `docs/codelead/board`,
+where boards were made before. It stays where it is.
 
 ## Your agents
 
@@ -88,8 +89,10 @@ it is and changes nothing in it.
 |---|---|
 | **Claude Code** | Adds a short note to `CLAUDE.md` in the project. |
 | **Codex** | Adds the same note to `AGENTS.md` at the project's root. |
-| **CodeLead** | Writes no file. CodeLead reads the board by itself. |
 | **OpenClaw** | Adds it to the board. No file is written for it yet. |
+
+CodeLead is the publisher's own agent, not released yet; the app offers it only on a machine that has
+it.
 
 **The note** tells the agent that the project has a board, where its guide is, and which name to
 use. The app writes it between two marker lines:
@@ -163,7 +166,7 @@ Open a card. Its **Attachments** show one tile per file: its name, where it is (
 - **A file in one of the workspace's projects** is linked where it is, even when that project's
   folder is somewhere else on your computer. Everyone who has the project can open it.
 - **Any other file** asks first: **Link to it** (it stays where it is; it opens on this computer
-  only) or **Copy it into the board** (the board keeps a copy in `docs/codelead/board/attachments/`,
+  only) or **Copy it into the board** (the board keeps a copy in `docs/pinboard/attachments/`,
   and git carries it to everyone). The app remembers your last answer.
 - **Click a file's name to open it.** Documents and images open in their own program; code and
   text open in your editor. The app never starts a program or a script: it shows those in Finder
@@ -231,7 +234,8 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
 
 ## Where your data lives
 
-- **The board** is files in your first project, in `docs/codelead/board`:
+- **The board** is files in your first project, in `docs/pinboard` (a board made before may be in
+  `docs/codelead/board`; it stays there):
   - `board.json`: the board's name, its columns, and who takes part;
   - `items/`: one text file per card;
   - `events.jsonl`: the log of what happened;
@@ -256,6 +260,7 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
 | "Cannot be read" on a workspace's row | A file of its board is broken, often `board.json`. | Open the workspace: the app says what is wrong. Fix the file, then **Try again**. |
 | "… cannot be opened", beside the list | The board's server did not start, or the folder is gone. | **Try again**, or remove the workspace from the list and add its folder again. |
 | "That folder is not a board" | You gave the app a file, not a folder. | Choose a folder. |
+| "… holds two boards" | The folder has a board in `docs/pinboard` and another in `docs/codelead/board`. The app does not pick one. | Click **Add an existing folder** and choose the folder of the board you want (`docs/pinboard` or `docs/codelead/board`). To stop the question, move the folder of the other board out of the project. |
 | The agent says `pinboard: command not found` | Its terminal was open before the command was installed, or the command is gone. | Start a new session of the agent. If it stays, open **File → The pinboard Command…**: it says what is wrong, with **Install the pinboard command** or **Repair**. |
 | The command's screen shows a line to copy | The app could not add the line itself: an unknown shell, or a settings file it may not change. | Copy the line into your shell's settings file. Open a new terminal. |
 | macOS will not open a copy of the app that someone sent you | The app is not signed yet. | **System Settings → Privacy & Security**, find the message about Pinboard, click **Open Anyway**. An app you built yourself opens normally. |

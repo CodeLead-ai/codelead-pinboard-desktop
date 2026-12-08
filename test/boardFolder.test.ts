@@ -31,8 +31,32 @@ describe("whether a folder is a board the app can open", () => {
     expect(checkBoardFolder(board)).toEqual({ ok: true, dir: board, name: "my-app-workspace", person: "robin" });
   });
 
-  it("opens the board a repository holds in docs/codelead/board", () => {
+  it("opens the board a repository holds in docs/codelead/board, where it is (a board made before)", () => {
     expect(checkBoardFolder(repository)).toEqual({ ok: true, dir: board, name: "my-app-workspace", person: "robin" });
+  });
+
+  it("opens the board a repository holds in docs/pinboard", () => {
+    const other = path.join(base, "storefront");
+    fs.mkdirSync(path.join(other, ".git"), { recursive: true });
+    const fresh = path.join(other, "docs", "pinboard");
+    initBoard(boardContext({ dir: fresh, root: other }), { name: "storefront-workspace", participants: PEOPLE });
+    expect(checkBoardFolder(other)).toEqual({ ok: true, dir: fresh, name: "storefront-workspace", person: "robin" });
+  });
+
+  it("does not pick one when a folder holds both, and says which they are and how to choose; each board folder itself opens", () => {
+    const both = path.join(base, "both");
+    fs.mkdirSync(path.join(both, ".git"), { recursive: true });
+    const fresh = path.join(both, "docs", "pinboard");
+    const earlier = path.join(both, "docs", "codelead", "board");
+    initBoard(boardContext({ dir: fresh, root: both }), { name: "new", participants: PEOPLE });
+    initBoard(boardContext({ dir: earlier, root: both }), { name: "old", participants: PEOPLE });
+    expect(checkBoardFolder(both)).toEqual({
+      ok: false,
+      kind: "two-boards",
+      reason: `${both} holds two boards, in docs/pinboard and docs/codelead/board. The app opens one board per workspace and does not pick one by itself. Choose the folder of the board you want (docs/pinboard or docs/codelead/board inside it) with Add an existing folder. To stop this question, keep one board: move the folder of the other out of the project.`
+    });
+    expect(checkBoardFolder(fresh)).toMatchObject({ ok: true, dir: fresh, name: "new" });
+    expect(checkBoardFolder(earlier)).toMatchObject({ ok: true, dir: earlier, name: "old" });
   });
 
   it("refuses a folder with no board, and says what a board folder holds", () => {
@@ -43,7 +67,8 @@ describe("whether a folder is a board the app can open", () => {
     if (checked.ok) return;
     // The one refusal after which the app offers to create a board there (newBoard.ts).
     expect(checked.kind).toBe("no-board");
-    expect(checked.reason).toBe(`${empty} is not a board folder: there is no board.json in it, nor in its docs/codelead/board. ${BOARD_FOLDER_WORDS}`);
+    expect(checked.reason).toBe(`${empty} is not a board folder: there is no board.json in it, nor in its docs/pinboard or docs/codelead/board. ${BOARD_FOLDER_WORDS}`);
+    expect(BOARD_FOLDER_WORDS).toContain("`pinboard init` makes one, in docs/pinboard of a repository.");
     expect(checked.reason).toContain("A board folder holds board.json, with AGENTS.md, events.jsonl and the items folder beside it.");
   });
 

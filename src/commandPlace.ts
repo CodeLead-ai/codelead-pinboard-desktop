@@ -375,6 +375,28 @@ export function ownLaunchers(setting: CommandSetting): OwnLauncher[] {
   return out;
 }
 
+/**
+ * The first program named `name` on the PATH a terminal gets (`setting.pathValue`, the login
+ * shell's), as a terminal would run it: a file that may be run (on Windows, `name.exe`, `.cmd`,
+ * `.bat` or `.com`). Undefined when there is none. It reads the folders of that PATH only, and runs
+ * nothing.
+ */
+export function findOnPath(name: string, setting: CommandSetting): string | undefined {
+  const names = setting.platform === "win32" ? [".exe", ".cmd", ".bat", ".com"].map((extension) => `${name}${extension}`) : [name];
+  for (const entry of pathEntries(setting.pathValue, setting.platform, setting.home)) {
+    for (const file of names.map((candidate) => path.join(entry, candidate))) {
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(file);
+      } catch {
+        continue;
+      }
+      if (stat.isFile() && (setting.platform === "win32" || (stat.mode & 0o111) !== 0)) return file;
+    }
+  }
+  return undefined;
+}
+
 /** A `pinboard` that is not the app's, in a folder that comes before `dir` on the PATH, or undefined (also when `dir` is not on it). */
 export function shadowOf(dir: string, setting: CommandSetting): string | undefined {
   const entries = pathEntries(setting.pathValue, setting.platform, setting.home);

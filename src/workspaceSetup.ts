@@ -1,5 +1,5 @@
 import path from "node:path";
-import { BOARD_FOLDER, boardConfigPath, boardContext, initBoard, readBoardConfig, type Participant } from "@codelead/pinboard/core";
+import { boardConfigPath, boardContext, initBoard, readBoardConfig, type Participant } from "@codelead/pinboard/core";
 import { blockText } from "./agentWords.js";
 import { agentOf, blockFileOf, type AgentEntry, type FirstMessage } from "./agents.js";
 import { commandState, installCommand, planShown, type CommandRecord, type CommandSetting } from "./commandPlace.js";
@@ -7,7 +7,7 @@ import { blockChangeOf, blockRemovalOf, readText, realFile, removeBlock, writeBl
 import { addParticipants, removeParticipant, whyParticipantStays } from "./participants.js";
 import { sameFolder } from "./recentBoards.js";
 import type { CommandPlanShown } from "./shellContract.js";
-import { shownPath, type WorkspaceStore } from "./workspaces.js";
+import { boardFolderIn, rootOfBoard, shownPath, type WorkspaceStore } from "./workspaces.js";
 
 /**
  * What the app writes for a workspace, said before it is written and then written as said: a change
@@ -183,7 +183,8 @@ export function describeChange(setup: SetupContext, change: Change): Preview {
       continue;
     }
     const file = path.join(place.folder, name);
-    const block = blockText({ id: agent.id, workspace, project: place.name, holdsBoard: place.holdsBoard, codeleadGuide });
+    const boardFolder = place.holdsBoard ? boardFolderIn(place.folder, change.dir) : undefined;
+    const block = blockText({ id: agent.id, workspace, project: place.name, holdsBoard: place.holdsBoard, codeleadGuide, ...(boardFolder !== undefined ? { boardFolder } : {}) });
     const base = { kind: "block" as const, agent: agent.id, agentName: agent.name, project: place.name, fileShown: shown(file), block };
     const real = realFile(file);
     const twin = planned.get(real);
@@ -263,11 +264,11 @@ export function applyChange(setup: SetupContext, change: Change): Applied {
   const agents = (change.addAgents ?? []).flatMap((id) => (agentOf(id) ? [participantOfAgent(agentOf(id)!)] : []));
 
   if (change.newBoard) {
-    const project = change.addWorkspace?.project.folder ?? path.resolve(change.dir, "..", "..", "..");
+    const project = change.addWorkspace?.project.folder ?? rootOfBoard(change.dir);
     const made = attempt("The board", () => {
       // The guide names the commands as the app installs them: `pinboard …`.
       initBoard(boardContext({ dir: change.dir, root: project }), { name: change.newBoard!.name, participants: [change.newBoard!.person, ...agents], command: "pinboard" });
-      return `The board, in ${BOARD_FOLDER}.`;
+      return `The board, in ${boardFolderIn(project, change.dir) ?? shownPath(change.dir, setup.home, setup.platform)}.`;
     });
     if (!made) return { done, failed };
   } else if (agents.length > 0) {
@@ -335,7 +336,10 @@ export function firstMessages(setup: SetupContext, dir: string, wanted: Array<{ 
     const agent = agentOf(entry.agent);
     const index = workspace.projects.findIndex((project) => sameFolder(project.folder, entry.folder, setup.platform));
     if (!agent || index < 0) continue;
-    out.push(agent.first({ workspace: workspace.name, project: workspace.projects[index]!.name, holdsBoard: index === 0, boardDir: workspace.dir, platform: setup.platform }));
+    const boardFolder = index === 0 ? boardFolderIn(workspace.projects[0]!.folder, workspace.dir) : undefined;
+    out.push(
+      agent.first({ workspace: workspace.name, project: workspace.projects[index]!.name, holdsBoard: index === 0, boardDir: workspace.dir, platform: setup.platform, ...(boardFolder !== undefined ? { boardFolder } : {}) })
+    );
   }
   return out;
 }

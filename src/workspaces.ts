@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { BOARD_FOLDER, findRepositoryRoot, projectNameRefusal } from "@codelead/pinboard/core";
+import { BOARD_FOLDERS, findRepositoryRoot, projectNameRefusal } from "@codelead/pinboard/core";
 import { readJsonFile, writeJsonFile } from "./jsonFile.js";
 import { parseRecent, RECENT_FILE, sameFolder } from "./recentBoards.js";
 
@@ -9,7 +9,7 @@ import { parseRecent, RECENT_FILE, sameFolder } from "./recentBoards.js";
  * (`workspaces.json`), never in a board's files nor in anything that is committed: the folders are
  * this computer's.
  *
- * A workspace is a board (its folder, `docs/codelead/board` in its first project, is its key), as the
+ * A workspace is a board (its folder, `docs/pinboard` in its first project, or `docs/codelead/board` for a board made before, is its key), as the
  * package has it (`pinboard init` names a board `<folder>-workspace`). Its projects are folders, the
  * repositories the person works in, each with a name: the tag `repo:<name>` its cards carry, which
  * is how the board page's project selector knows a project. The first project is the folder that
@@ -51,13 +51,22 @@ export const RECENT_SHOWN = 10;
 
 const stamp = (now: Date): string => now.toISOString().replace(/\.\d{3}Z$/, "Z");
 
-/** The folder that holds a board folder: the one above `docs/codelead/board`, else the repository the board is in, else the board folder itself. */
+/** The folder that holds a board folder: the one above `docs/pinboard` (or `docs/codelead/board`), else the repository the board is in, else the board folder itself. */
 export function rootOfBoard(dir: string): string {
   const resolved = path.resolve(dir);
-  const tail = BOARD_FOLDER.split("/");
   const parts = resolved.split(/[\\/]+/);
-  if (parts.length > tail.length && parts.slice(-tail.length).join("/") === BOARD_FOLDER) return path.resolve(resolved, ...tail.map(() => ".."));
+  for (const folder of BOARD_FOLDERS) {
+    const tail = folder.split("/");
+    if (parts.length > tail.length && parts.slice(-tail.length).join("/") === folder) return path.resolve(resolved, ...tail.map(() => ".."));
+  }
   return findRepositoryRoot(resolved) ?? resolved;
+}
+
+/** The board folder as the agents' words name it in the project that holds it: relative to that project, in `/` form (`docs/pinboard`); undefined when it is not inside it. */
+export function boardFolderIn(projectFolder: string, dir: string): string | undefined {
+  const relative = path.relative(path.resolve(projectFolder), path.resolve(dir));
+  if (relative.startsWith("..") || path.isAbsolute(relative)) return undefined;
+  return relative.split(path.sep).join("/");
 }
 
 /** A project's name made from its folder's name: the package's rule for a project (one word of letters, digits, ".", "-", "_"). */

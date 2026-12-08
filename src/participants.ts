@@ -38,10 +38,15 @@ export type GuideChange = "written" | "kept" | "unchanged" | "missing";
 /** The commands a guide may name: the package's own (`pinboard`, what the app's boards get) and CodeLead's. */
 const COMMANDS = ["pinboard", "codelead board"];
 
-/** The command a guide the package wrote names, or undefined for a guide someone changed. The package's text from before the command was a parameter names CodeLead's. */
+/**
+ * The command a guide the package wrote names, or undefined for a guide someone changed. A text of an
+ * earlier edition names its command where it says how to get help (`(\`pinboard --help\`)`); the
+ * package's text from before the command was a parameter names CodeLead's.
+ */
 export function guideCommand(text: string, config: BoardConfig): string | undefined {
   for (const command of COMMANDS) if (text === agentsGuide(config, { command })) return command;
-  return isPackageGuide(text, config) ? "codelead board" : undefined;
+  if (!isPackageGuide(text, config)) return undefined;
+  return COMMANDS.find((command) => text.includes(`(\`${command} --help\`)`)) ?? "codelead board";
 }
 
 function guideAfter(ctx: BoardContext, before: BoardConfig, after: BoardConfig): GuideChange {

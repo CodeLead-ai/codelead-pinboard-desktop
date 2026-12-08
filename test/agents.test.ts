@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { blockBody, blockText, BLOCK_END, BLOCK_START, codeleadFirstCommand, WHAT_THE_APP_DOES, WHERE_TO_PASTE } from "../src/agentWords.js";
-import { AGENTS, agentOf, blockFileOf, NOT_AVAILABLE, sendFirstMessage } from "../src/agents.js";
+import { AGENTS, agentOf, blockFileOf, NOT_AVAILABLE, offeredAgents, offers, sendFirstMessage } from "../src/agents.js";
 
-const atBoard = { workspace: "acme", project: "web", holdsBoard: true, boardDir: "/somewhere/web/docs/codelead/board" };
+const atBoard = { workspace: "acme", project: "web", holdsBoard: true, boardDir: "/somewhere/web/docs/pinboard", boardFolder: "docs/pinboard" };
 const elsewhere = { ...atBoard, project: "api", holdsBoard: false };
 
 describe("the agents, as data", () => {
@@ -32,9 +32,13 @@ describe("the agents, as data", () => {
       agentName: "Claude Code",
       project: "web",
       kind: "message",
-      text: "Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`.",
+      text: "Read docs/pinboard/AGENTS.md and check the board as claude: run `pinboard check --as claude`.",
       where: "Paste it in Claude Code, in a session started in this project's folder."
     });
+    // A board made before, in docs/codelead/board, is named where it is.
+    expect(agentOf("claude")!.first({ ...atBoard, boardDir: "/somewhere/web/docs/codelead/board", boardFolder: "docs/codelead/board" }).text).toBe(
+      "Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`."
+    );
     expect(agentOf("openclaw")!.first(elsewhere).text).toBe("Run `pinboard where`, read the AGENTS.md in the folder it prints, and check the board as openclaw: run `pinboard check --as openclaw`.");
   });
 
@@ -51,11 +55,13 @@ describe("the agents, as data", () => {
 
 describe("the note an agent reads at the start of a session", () => {
   it("sits between the two marker lines and names the workspace, the project, the agent and the commands", () => {
-    const text = blockText({ id: "codex", workspace: "acme", project: "web", holdsBoard: true });
+    const text = blockText({ id: "codex", workspace: "acme", project: "web", holdsBoard: true, boardFolder: "docs/pinboard" });
     expect(text.split("\n")[0]).toBe(BLOCK_START);
     expect(text.split("\n").at(-1)).toBe(BLOCK_END);
     expect(text).toContain('This project, `web`, is part of the Pinboard workspace "acme"');
-    expect(text).toContain("- Read `docs/codelead/board/AGENTS.md` once per session.");
+    expect(text).toContain("- Read `docs/pinboard/AGENTS.md` once per session.");
+    // A board made before keeps its folder in the note: the note an earlier version wrote reads the same, and stays as it is.
+    expect(blockText({ id: "codex", workspace: "acme", project: "web", holdsBoard: true, boardFolder: "docs/codelead/board" })).toContain("- Read `docs/codelead/board/AGENTS.md` once per session.");
     expect(text).toContain("- Take part as `codex`.");
     expect(text).toContain("- Run `pinboard check --as codex` at the start of a session and whenever the person asks.");
     expect(text).toContain("- Tag the cards about this project `repo:web` (`pinboard new … --tag repo:web`).");
@@ -72,5 +78,24 @@ describe("the note an agent reads at the start of a session", () => {
     const sentence = "- Where that AGENTS.md says `codelead board`, run `pinboard`.";
     expect(blockBody({ id: "claude", workspace: "acme", project: "web", holdsBoard: true })).not.toContain(sentence);
     expect(blockBody({ id: "claude", workspace: "acme", project: "web", holdsBoard: true, codeleadGuide: true })).toContain(sentence);
+  });
+});
+
+describe("which agents the app offers", () => {
+  it("offers Claude Code, Codex and OpenClaw everywhere, and CodeLead only where its command is installed or the board has it", () => {
+    const names = (offer: Parameters<typeof offeredAgents>[0]): string[] => offeredAgents(offer).map((agent) => agent.name);
+    expect(names({ codeleadInstalled: false })).toEqual(["Claude Code", "Codex", "OpenClaw"]);
+    expect(names({ codeleadInstalled: false, onBoard: ["claude", "codex"] })).toEqual(["Claude Code", "Codex", "OpenClaw"]);
+    expect(names({ codeleadInstalled: true })).toEqual(["Claude Code", "Codex", "CodeLead", "OpenClaw"]);
+    expect(names({ codeleadInstalled: false, onBoard: ["claude", "codelead"] })).toEqual(["Claude Code", "Codex", "CodeLead", "OpenClaw"]);
+    expect(offers({ id: "claude" }, { codeleadInstalled: false })).toBe(true);
+    expect(offers({ id: "codelead" }, { codeleadInstalled: false })).toBe(false);
+  });
+
+  it("says nothing of CodeLead in what it shows of the agents it offers without it", () => {
+    for (const agent of offeredAgents({ codeleadInstalled: false })) {
+      const words = [agent.name, agent.does, agent.first(atBoard).text, agent.first(atBoard).where, agent.first(elsewhere).text, blockText({ id: agent.id, workspace: "acme", project: "web", holdsBoard: true, boardFolder: "docs/pinboard" })];
+      for (const word of words) expect(word).not.toMatch(/codelead/i);
+    }
   });
 });

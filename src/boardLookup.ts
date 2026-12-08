@@ -11,7 +11,7 @@ import type { Workspace, WorkspaceProject } from "./workspaces.js";
  *
  * The command then runs as `pinboard <command> … --board <that workspace's board folder>`. A
  * `--board` the caller gave always wins; a folder of no workspace runs the package's command as it
- * is (which looks for `docs/codelead/board` in the repository it is in).
+ * is (which looks for `docs/pinboard`, then `docs/codelead/board`, in the repository it is in).
  */
 
 /** A folder with its links resolved (macOS's /var is /private/var), or as given when it does not exist. */

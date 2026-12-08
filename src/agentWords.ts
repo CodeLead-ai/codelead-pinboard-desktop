@@ -1,5 +1,3 @@
-import { BOARD_FOLDER } from "@codelead/pinboard/core";
-
 /**
  * Every sentence the app gives an agent, in one place, so that it can be edited here and nowhere
  * else: the block written into the file an agent reads at the start of a session (CLAUDE.md, a root
@@ -27,8 +25,14 @@ export interface AgentPlace {
   workspace: string;
   /** The project's name: its cards' tag `repo:<name>`. */
   project: string;
-  /** Whether this project's folder holds the board (`docs/codelead/board` in it). */
+  /** Whether this project's folder holds the board (`docs/pinboard`, or `docs/codelead/board` for a board made before, in it). */
   holdsBoard: boolean;
+  /**
+   * The board's folder, relative to the project that holds it, in `/` form (`docs/pinboard`, or
+   * `docs/codelead/board` for a board made before): what the note and the first message name. A
+   * project that does not hold the board asks `pinboard where` instead.
+   */
+  boardFolder?: string;
   /**
    * Whether the board's AGENTS.md names CodeLead's commands (`codelead board …`): a board CodeLead or
    * an older package made. A board the app makes names `pinboard …` by itself.
@@ -37,9 +41,16 @@ export interface AgentPlace {
 }
 
 /** The block's text between the markers. */
+/** The guide's path the words name for a project that holds the board, or undefined when they ask `pinboard where`. */
+function guidePath(place: AgentPlace): string | undefined {
+  if (!place.holdsBoard || place.boardFolder === undefined) return undefined;
+  return place.boardFolder === "" || place.boardFolder === "." ? "AGENTS.md" : `${place.boardFolder}/AGENTS.md`;
+}
+
 export function blockBody(place: AgentPlace): string {
-  const read = place.holdsBoard
-    ? `- Read \`${BOARD_FOLDER}/AGENTS.md\` once per session.`
+  const guide = guidePath(place);
+  const read = guide !== undefined
+    ? `- Read \`${guide}\` once per session.`
     : "- Run `pinboard where`: it prints the board's folder. Read the `AGENTS.md` in that folder once per session.";
   return [
     "## Pinboard",
@@ -61,8 +72,9 @@ export function blockText(place: AgentPlace): string {
 
 /** The first message for an agent told by its file (Claude Code, Codex) or by nothing yet (OpenClaw). */
 export function readTheBoardMessage(place: AgentPlace): string {
-  return place.holdsBoard
-    ? `Read ${BOARD_FOLDER}/AGENTS.md and check the board as ${place.id}: run \`pinboard check --as ${place.id}\`.`
+  const guide = guidePath(place);
+  return guide !== undefined
+    ? `Read ${guide} and check the board as ${place.id}: run \`pinboard check --as ${place.id}\`.`
     : `Run \`pinboard where\`, read the AGENTS.md in the folder it prints, and check the board as ${place.id}: run \`pinboard check --as ${place.id}\`.`;
 }
 

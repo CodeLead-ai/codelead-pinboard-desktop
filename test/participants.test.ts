@@ -34,6 +34,21 @@ describe("an agent joining and leaving a board", () => {
     expect(guide()).toBe(agentsGuide(readBoardConfig(ctx.dir).config));
   });
 
+  it("writes a guide of an earlier edition again under the command it named: a pinboard guide that named codelead board on every board becomes today's, which does not", () => {
+    const config = readBoardConfig(ctx.dir).config;
+    const before = agentsGuide(config).replace(
+      "(`pinboard --help`).\n",
+      "(`pinboard --help`).\nThe same commands may be installed under another program's name, as `codelead board …`: when one\nname is not found, try the other.\n"
+    );
+    expect(before).not.toBe(agentsGuide(config));
+    fs.writeFileSync(path.join(ctx.dir, "AGENTS.md"), before);
+    expect(guideCommand(before, config)).toBe("pinboard");
+    expect(addParticipants(ctx, [{ id: "codex", kind: "agent", name: "Codex" }]).guide).toBe("written");
+    expect(guide()).toBe(agentsGuide(readBoardConfig(ctx.dir).config));
+    expect(guide()).toContain("pinboard check --as <you>");
+    expect(guide()).not.toMatch(/codelead/i);
+  });
+
   it("keeps a guide naming CodeLead's commands under that name, and leaves a guide someone changed as it is", () => {
     fs.writeFileSync(path.join(ctx.dir, "AGENTS.md"), agentsGuide(readBoardConfig(ctx.dir).config, { command: "codelead board" }));
     addParticipants(ctx, [{ id: "codex", kind: "agent", name: "Codex" }]);

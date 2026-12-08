@@ -19,6 +19,8 @@ export interface MessagePlace {
   holdsBoard: boolean;
   /** The board folder, for a command that must name it (CodeLead on Windows). */
   boardDir: string;
+  /** The board folder relative to the project that holds it (`docs/pinboard`), which the words name there. */
+  boardFolder?: string;
   platform?: NodeJS.Platform;
 }
 
@@ -44,7 +46,13 @@ export interface AgentEntry {
   first(place: MessagePlace): FirstMessage;
 }
 
-const placeOf = (id: string, place: MessagePlace): AgentPlace => ({ id, workspace: place.workspace, project: place.project, holdsBoard: place.holdsBoard });
+const placeOf = (id: string, place: MessagePlace): AgentPlace => ({
+  id,
+  workspace: place.workspace,
+  project: place.project,
+  holdsBoard: place.holdsBoard,
+  ...(place.boardFolder !== undefined ? { boardFolder: place.boardFolder } : {})
+});
 
 function message(id: string, name: string, where: string): (place: MessagePlace) => FirstMessage {
   return (place) => ({ agent: id, agentName: name, project: place.project, kind: "message", text: readTheBoardMessage(placeOf(id, place)), where });
@@ -72,6 +80,28 @@ export const AGENTS: readonly AgentEntry[] = [
 
 export function agentOf(id: string): AgentEntry | undefined {
   return AGENTS.find((entry) => entry.id === id);
+}
+
+/** The agent offered only where it is: CodeLead, the publisher's own agent (not released yet). */
+export const CODELEAD_ID = "codelead";
+
+/** What decides whether the app offers CodeLead. */
+export interface Offer {
+  /** Whether the `codelead` command is on the PATH of the person's terminal on this computer. */
+  codeleadInstalled: boolean;
+  /** The agents of the workspace's board (its participants' ids), when there is a board. */
+  onBoard?: readonly string[];
+}
+
+/** Whether the app offers an agent: every agent, except CodeLead where the `codelead` command is not installed and the board does not have it. */
+export function offers(agent: Pick<AgentEntry, "id">, offer: Offer): boolean {
+  if (agent.id !== CODELEAD_ID) return true;
+  return offer.codeleadInstalled || (offer.onBoard ?? []).includes(CODELEAD_ID);
+}
+
+/** The agents the app offers (New workspace, Add an agent): Claude Code, Codex, OpenClaw, and CodeLead only where it is (`offers`). */
+export function offeredAgents(offer: Offer): AgentEntry[] {
+  return AGENTS.filter((agent) => offers(agent, offer));
 }
 
 /** The file an agent's block goes in, relative to a project's folder; undefined when it has none. */

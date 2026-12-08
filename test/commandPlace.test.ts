@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  findOnPath,
   commandInfo,
   CommandRecord,
   commandSetting,
@@ -430,5 +431,41 @@ describe("the launcher repairs itself when the app moved", () => {
       expect(info.otherCopy).toBe(packed.runtime);
       expect(info.action).toBe("repair");
     });
+  });
+});
+
+describe("whether a command is on the PATH a terminal gets (the codelead command, for the agents the app offers)", () => {
+  let base = "";
+  beforeEach(() => {
+    base = fs.mkdtempSync(path.join(os.tmpdir(), "pinboard-desktop-onpath-"));
+  });
+  afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+
+  it("finds the first file of that name that may be run, in the PATH's own order, and nothing else", () => {
+    const home = path.join(base, "home");
+    const first = path.join(base, "first");
+    const second = path.join(home, ".local", "bin");
+    for (const dir of [first, second]) fs.mkdirSync(dir, { recursive: true });
+    const setting = (pathValue: string | undefined) => commandSetting({ platform: "darwin", home, pathValue, shell: "/bin/zsh" });
+    expect(findOnPath("codelead", setting([first, "~/.local/bin"].join(":")))).toBeUndefined();
+    // A file that may not be run, or a folder of that name, is no command.
+    fs.writeFileSync(path.join(first, "codelead"), "not a program\n", { mode: 0o644 });
+    fs.mkdirSync(path.join(second, "codelead"));
+    expect(findOnPath("codelead", setting([first, "~/.local/bin"].join(":")))).toBeUndefined();
+    fs.rmSync(path.join(second, "codelead"), { recursive: true });
+    fs.writeFileSync(path.join(second, "codelead"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    // The PATH's ~ is the home folder, as a terminal reads it.
+    expect(findOnPath("codelead", setting([first, "~/.local/bin"].join(":")))).toBe(path.join(second, "codelead"));
+    fs.chmodSync(path.join(first, "codelead"), 0o755);
+    expect(findOnPath("codelead", setting([first, "~/.local/bin"].join(":")))).toBe(path.join(first, "codelead"));
+    expect(findOnPath("codelead", setting(undefined))).toBeUndefined();
+  });
+
+  it("on Windows, finds the name with the extensions a terminal runs", () => {
+    const dir = path.join(base, "bin");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "codelead.cmd"), "@echo off\r\n");
+    const setting = commandSetting({ platform: "win32", home: base, pathValue: dir, shell: undefined, localAppData: base });
+    expect(findOnPath("codelead", setting)).toBe(path.join(dir, "codelead.cmd"));
   });
 });

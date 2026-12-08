@@ -36,7 +36,7 @@ describe("what the app writes for a workspace, said first and then written as sa
     home = path.join(base, "home");
     web = path.join(home, "projects", "web");
     fs.mkdirSync(web, { recursive: true });
-    dir = path.join(web, "docs", "codelead", "board");
+    dir = path.join(web, "docs", "pinboard");
     // No folder of the PATH will do and the shell is one the app does not know: the command goes in ~/.local/bin, with the line to copy (commandPlace.test.ts has the other cases).
     const setting = commandSetting({ platform: "linux", home, pathValue: path.join(base, "nowhere"), shell: undefined, candidates: [path.join(home, ".local", "bin"), path.join(home, "bin")] });
     setup = {
@@ -52,8 +52,8 @@ describe("what the app writes for a workspace, said first and then written as sa
     const preview = describeChange(setup, newWorkspace(["claude", "codex", "codelead", "openclaw"], true));
     expect(preview.problems).toEqual([]);
     expect(preview.items.map((item) => item.kind)).toEqual(["board", "block", "block", "note", "note", "list", "launcher"]);
-    expect(preview.items[0]).toMatchObject({ kind: "board", dirShown: "~/projects/web/docs/codelead/board", name: "acme", participants: ["Robin (robin, you)", "Claude Code (claude)", "Codex (codex)", "CodeLead (codelead)", "OpenClaw (openclaw)"] });
-    expect(preview.items[1]).toMatchObject({ kind: "block", agent: "claude", fileShown: "~/projects/web/CLAUDE.md", change: "create", block: blockText({ id: "claude", workspace: "acme", project: "web", holdsBoard: true }) });
+    expect(preview.items[0]).toMatchObject({ kind: "board", dirShown: "~/projects/web/docs/pinboard", name: "acme", participants: ["Robin (robin, you)", "Claude Code (claude)", "Codex (codex)", "CodeLead (codelead)", "OpenClaw (openclaw)"] });
+    expect(preview.items[1]).toMatchObject({ kind: "block", agent: "claude", fileShown: "~/projects/web/CLAUDE.md", change: "create", block: blockText({ id: "claude", workspace: "acme", project: "web", holdsBoard: true, boardFolder: "docs/pinboard" }) });
     expect(preview.items[2]).toMatchObject({ kind: "block", agent: "codex", fileShown: "~/projects/web/AGENTS.md", change: "create" });
     expect(preview.items[3]).toEqual({ kind: "note", text: "Nothing is written for CodeLead: it reads the board by itself." });
     expect(preview.items[4]).toEqual({ kind: "note", text: "Nothing is written for OpenClaw in this version: it takes part as openclaw." });
@@ -66,19 +66,20 @@ describe("what the app writes for a workspace, said first and then written as sa
   it("writes what it described: the board with its participants, the notes, the list, the command", () => {
     const applied = applyChange(setup, newWorkspace(["claude", "codex"], true));
     expect(applied.failed).toEqual([]);
+    expect(applied.done[0]).toBe("The board, in docs/pinboard.");
     expect(readBoardConfig(dir).config.participants.map((entry) => entry.id)).toEqual(["robin", "claude", "codex"]);
     expect(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toContain("pinboard check --as <you>");
-    expect(fs.readFileSync(path.join(web, "CLAUDE.md"), "utf8")).toBe(`${blockText({ id: "claude", workspace: "acme", project: "web", holdsBoard: true })}\n`);
+    expect(fs.readFileSync(path.join(web, "CLAUDE.md"), "utf8")).toBe(`${blockText({ id: "claude", workspace: "acme", project: "web", holdsBoard: true, boardFolder: "docs/pinboard" })}\n`);
     expect(setup.store.find(dir)?.projects).toEqual([{ name: "web", folder: web, createdFiles: ["CLAUDE.md", "AGENTS.md"] }]);
     expect(fs.readFileSync(path.join(home, ".local", "bin", "pinboard"), "utf8")).toContain("pinboard-desktop-launcher");
-    expect(firstMessages(setup, dir, [{ folder: web, agent: "claude" }]).map((entry) => entry.text)).toEqual(["Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`."]);
+    expect(firstMessages(setup, dir, [{ folder: web, agent: "claude" }]).map((entry) => entry.text)).toEqual(["Read docs/pinboard/AGENTS.md and check the board as claude: run `pinboard check --as claude`."]);
   });
 
   it("refuses before writing anything when a board is there already", () => {
     applyChange(setup, newWorkspace([]));
     const again = applyChange(setup, { ...newWorkspace(["claude"]), addWorkspace: undefined });
     expect(again.done).toEqual([]);
-    expect(again.failed[0]).toMatch(/There is a board in ~\/projects\/web\/docs\/codelead\/board already/);
+    expect(again.failed[0]).toMatch(/There is a board in ~\/projects\/web\/docs\/pinboard already/);
     expect(fs.existsSync(path.join(web, "CLAUDE.md"))).toBe(false);
   });
 
@@ -117,7 +118,7 @@ describe("what the app writes for a workspace, said first and then written as sa
     applyChange(setup, newWorkspace(["claude", "codex"]));
     const removal: Change = { dir, removeAgent: "codex", removeText: [{ folder: web, agent: "codex" }] };
     expect(describeChange(setup, removal).items).toEqual([
-      { kind: "participant-remove", fileShown: "~/projects/web/docs/codelead/board/board.json", name: "Codex (codex)", removes: true },
+      { kind: "participant-remove", fileShown: "~/projects/web/docs/pinboard/board.json", name: "Codex (codex)", removes: true },
       { kind: "block-remove", agent: "codex", agentName: "Codex", project: "web", fileShown: "~/projects/web/AGENTS.md", present: true, deletes: true }
     ]);
     applyChange(setup, removal);
@@ -136,6 +137,11 @@ describe("what the app writes for a workspace, said first and then written as sa
     const preview = describeChange(setup, { dir: oldDir, addAgents: ["claude"], writeText: [{ folder: old, agent: "claude" }] });
     const block = preview.items.find((item) => item.kind === "block");
     expect(block?.kind === "block" ? block.block : "").toContain("- Where that AGENTS.md says `codelead board`, run `pinboard`.");
+    // The board stays where it is, and the note names its folder there.
+    expect(block?.kind === "block" ? block.block : "").toContain("- Read `docs/codelead/board/AGENTS.md` once per session.");
+    expect(applyChange(setup, { dir: oldDir, addAgents: ["claude"], writeText: [{ folder: old, agent: "claude" }] }).failed).toEqual([]);
+    expect(fs.existsSync(path.join(old, "docs", "pinboard"))).toBe(false);
+    expect(firstMessages(setup, oldDir, [{ folder: old, agent: "claude" }]).map((entry) => entry.text)).toEqual(["Read docs/codelead/board/AGENTS.md and check the board as claude: run `pinboard check --as claude`."]);
     applyChange(setup, newWorkspace([]));
     expect(guideNamesCodelead(dir)).toBe(false);
     expect(fs.readFileSync(path.join(oldDir, "AGENTS.md"), "utf8")).toBe(agentsGuide(readBoardConfig(oldDir).config, { command: "codelead board" }));
