@@ -17,7 +17,7 @@
     "icons": "node scripts/icons.mjs"
   },
   "dependencies": {
-    "@codelead/pinboard": "github:CodeLead-ai/codelead-pinboard#a89f8d36c3a0b0829222f9263c729031e7dcc878"
+    "@codelead/pinboard": "github:CodeLead-ai/codelead-pinboard#516f1edef3425b4b784a9fab2db44fe5a418537e"
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",
