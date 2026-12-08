@@ -1,52 +1,52 @@
 import { deflateSync } from "node:zlib";
 
 /**
- * The menu bar's and the tray's icons, drawn in code from the Pinboard page's own mark (the
- * package's src/page/public/favicon.svg: a dark disc, a blue "C" and a white "L"):
+ * The menu bar's and the tray's icons, drawn in code from Pinboard's own mark (the application's
+ * icon, assets/icon.svg: white square brackets holding a small board of three columns of cards, one
+ * card in the blue to cyan accent, on a navy rounded square):
  *
- * - `template`: the "C" and the "L" alone, black on transparent, for the macOS menu bar (the system
- *   turns a template image white on a dark bar);
+ * - `template`: the brackets and the cards alone, black on transparent, for the macOS menu bar (the
+ *   system turns a template image white on a dark bar);
  * - `color`: the whole mark, for the Windows tray.
  *
- * The application's own icon (the window, the Dock, the packed app) is another drawing:
- * assets/icon.svg, made into PNG, ICNS and ICO by `npm run icons` (scripts/icons.mjs).
+ * The application's own icon (the window, the Dock, the packed app) is that SVG itself, made into
+ * PNG, ICNS and ICO by `npm run icons` (scripts/icons.mjs).
  *
- * The shapes are the favicon's, in its 100-unit box. Each pixel is sampled 4 × 4 times.
+ * The shapes are the SVG's, in its 1024-unit box. Each pixel is sampled 4 × 4 times.
  */
 export type IconStyle = "template" | "color";
 
 type Rgba = [number, number, number, number];
 
-const DISC: Rgba = [0x05, 0x0b, 0x17, 255];
-const L_FILL: Rgba = [0xf4, 0xf7, 0xfb, 255];
-const BAR: Rgba = [0x4f, 0xd0, 0xff, 255];
-const C_FROM: Rgba = [0x1e, 0x5e, 0xff, 255];
-const C_TO: Rgba = [0x4f, 0xd0, 0xff, 255];
+const GROUND_TOP: Rgba = [0x0b, 0x17, 0x30, 255];
+const GROUND_BOTTOM: Rgba = [0x05, 0x0b, 0x17, 255];
+const WHITE: Rgba = [0xf4, 0xf7, 0xfb, 255];
+const ACCENT_FROM: Rgba = [0x1e, 0x5e, 0xff, 255];
+const ACCENT_TO: Rgba = [0x4f, 0xd0, 0xff, 255];
 const INK: Rgba = [0, 0, 0, 255];
 
-// The "C": the favicon's arc `M62 30 A26 26 0 1 0 62 70`, radius 26, its centre where both ends lie on
-// the circle (16.61 units left of the chord), stroked 12 units wide with flat ends.
-const C_CENTER = { x: 62 - Math.sqrt(26 * 26 - 20 * 20), y: 50 };
-const C_OPEN = Math.atan2(20, 62 - C_CENTER.x);
-
-function inC(x: number, y: number): boolean {
-  const dx = x - C_CENTER.x;
-  const dy = y - C_CENTER.y;
-  const distance = Math.hypot(dx, dy);
-  return distance >= 20 && distance <= 32 && Math.abs(Math.atan2(dy, dx)) >= C_OPEN;
+/** A rectangle with rounded corners, by its left, top, width, height and corner radius. */
+function inRound(x: number, y: number, left: number, top: number, width: number, height: number, radius: number): boolean {
+  if (x < left || x > left + width || y < top || y > top + height) return false;
+  const dx = Math.max(left + radius - x, x - (left + width - radius), 0);
+  const dy = Math.max(top + radius - y, y - (top + height - radius), 0);
+  return dx * dx + dy * dy <= radius * radius;
 }
 
-function inL(x: number, y: number): boolean {
-  return (x >= 56 && x <= 68 && y >= 24 && y <= 76) || (x >= 56 && x <= 88 && y >= 66 && y <= 76);
+// The brackets: the SVG's paths `M356 256 H252 V768 H356` and its mirror, stroked 80 units wide with square corners.
+function inBrackets(x: number, y: number): boolean {
+  if (y < 216 || y > 808) return false;
+  const arm = y <= 296 || y >= 728;
+  const left = (x >= 212 && x <= 292) || (arm && x >= 212 && x <= 356);
+  const right = (x >= 732 && x <= 812) || (arm && x >= 668 && x <= 812);
+  return left || right;
 }
 
-function inBar(x: number, y: number): boolean {
-  return x >= 36 && x <= 48 && y >= 53 && y <= 57;
-}
-
-function inDisc(x: number, y: number): boolean {
-  return Math.hypot(x - 50, y - 50) <= 49;
-}
+// The cards: three in the first column, one under the accent card in the second, one in the third.
+const CARDS: ReadonlyArray<readonly [number, number]> = [[330, 330], [330, 430], [330, 530], [466, 430], [602, 330]];
+const ACCENT_CARD: readonly [number, number] = [466, 330];
+const inCard = (x: number, y: number, card: readonly [number, number]): boolean => inRound(x, y, card[0], card[1], 92, 84, 16);
+const COLUMNS: readonly number[] = [318, 454, 590];
 
 function mix(from: Rgba, to: Rgba, t: number): Rgba {
   const k = Math.min(1, Math.max(0, t));
@@ -55,17 +55,22 @@ function mix(from: Rgba, to: Rgba, t: number): Rgba {
 
 /** The colour of one point of the mark, or undefined where it is transparent. */
 function pointOf(style: IconStyle, x: number, y: number): Rgba | undefined {
-  if (style === "template") return inBar(x, y) || inL(x, y) || inC(x, y) ? INK : undefined;
-  if (inBar(x, y)) return BAR;
-  if (inL(x, y)) return L_FILL;
-  // The favicon's gradient runs from the bottom left to the top right of the "C".
-  if (inC(x, y)) return mix(C_FROM, C_TO, ((x - 19) / 44 + (82 - y) / 64) / 2);
-  return inDisc(x, y) ? DISC : undefined;
+  const accent = inCard(x, y, ACCENT_CARD);
+  const card = CARDS.some((entry) => inCard(x, y, entry));
+  if (style === "template") return inBrackets(x, y) || accent || card ? INK : undefined;
+  if (!inRound(x, y, 100, 100, 824, 824, 186)) return undefined;
+  const ground = mix(GROUND_TOP, GROUND_BOTTOM, (y - 100) / 824);
+  if (inBrackets(x, y)) return WHITE;
+  // The SVG's accent runs from the bottom left to the top right of its card.
+  if (accent) return mix(ACCENT_FROM, ACCENT_TO, ((x - ACCENT_CARD[0]) / 92 + (ACCENT_CARD[1] + 84 - y) / 84) / 2);
+  if (card) return mix(ground, WHITE, 0.6);
+  if (COLUMNS.some((left) => inRound(x, y, left, 318, 116, 388, 26))) return mix(ground, WHITE, 0.12);
+  return ground;
 }
 
-/** The part of the 100-unit box an icon shows: the whole disc in colour; the letters alone, centred, as a template. */
+/** The part of the 1024-unit box an icon shows: the whole rounded square in colour; the brackets and their cards alone, with a thin margin, as a template. */
 function viewOf(style: IconStyle): { x: number; y: number; size: number } {
-  return style === "template" ? { x: 15.5, y: 12, size: 76 } : { x: 0, y: 0, size: 100 };
+  return style === "template" ? { x: 196, y: 196, size: 632 } : { x: 100, y: 100, size: 824 };
 }
 
 /** The mark as RGBA pixels, `size` × `size`. */

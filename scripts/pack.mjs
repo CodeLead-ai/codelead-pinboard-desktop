@@ -62,7 +62,9 @@ const made = await packager({
   appVersion: manifest.version,
   appBundleId: "ai.codelead.pinboard",
   appCategoryType: "public.app-category.developer-tools",
-  win32metadata: { ProductName: manifest.productName, FileDescription: manifest.productName },
+  // On Windows the packager fills the .exe's CompanyName from an `author` in package.json and stops when there is none:
+  // it is given here (found by the first pack on a Windows machine, 2026-12-08).
+  win32metadata: { ProductName: manifest.productName, FileDescription: manifest.productName, CompanyName: manifest.productName },
   ...(withIcon ? { icon: path.join(root, "assets", "icon") } : {}),
   asar: true,
   prune: false,
