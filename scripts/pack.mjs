@@ -39,11 +39,22 @@ fs.mkdirSync(cliFolder, { recursive: true });
 fs.copyFileSync(path.join(root, "build", "cli.js"), path.join(cliFolder, "cli.js"));
 fs.writeFileSync(path.join(cliFolder, "package.json"), `${JSON.stringify({ name: "pinboard-cli", private: true, type: "module" }, null, 2)}\n`);
 
+// The release script (scripts/release-mac.mjs) asks for more through the environment; `npm run pack` sets none of it:
+// PINBOARD_PACK_ARCH (macOS: "universal" makes one app for Apple silicon and Intel), PINBOARD_PACK_OUT (another folder than out/),
+// PINBOARD_PACK_SIGN (the name of a "Developer ID Application" identity in the keychain: the app is signed with the hardened runtime)
+// and PINBOARD_PACK_NOTARY_PROFILE (a keychain profile of `xcrun notarytool store-credentials`: the signed app is sent to Apple's
+// check and its ticket is attached). No identity and no profile is ever written in this repository.
+const arch = process.env.PINBOARD_PACK_ARCH || process.arch;
+const signIdentity = process.env.PINBOARD_PACK_SIGN;
+const notaryProfile = process.env.PINBOARD_PACK_NOTARY_PROFILE;
+
 const made = await packager({
   dir: root,
-  out: path.join(root, "out"),
+  out: process.env.PINBOARD_PACK_OUT || path.join(root, "out"),
   platform: process.platform,
-  arch: process.arch,
+  arch,
+  ...(process.platform === "darwin" && signIdentity ? { osxSign: { identity: signIdentity } } : {}),
+  ...(process.platform === "darwin" && signIdentity && notaryProfile ? { osxNotarize: { keychainProfile: notaryProfile } } : {}),
   electronVersion,
   name: manifest.productName,
   appVersion: manifest.version,

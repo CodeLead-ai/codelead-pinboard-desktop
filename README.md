@@ -272,6 +272,10 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
 - `npm test` runs the typecheck, the build, then every test. Some tests start the real app on
   workspaces in a temporary folder.
 - `PINBOARD_DESKTOP_SCREENS=review npm test` also saves pictures of every screen in `review/`.
+- `npm run release:mac -- --notary-profile <name>` makes the macOS download in `out/release/`: one app for
+  Apple silicon and Intel, signed, checked by Apple, as a `.dmg` and a `.zip`, with their checksums.
+  It needs a "Developer ID Application" certificate in the keychain and a notary profile made with
+  `xcrun notarytool store-credentials`. `--sign-only` stops before Apple's check. It publishes nothing.
 - **The agents' words** are all in `src/agentWords.ts`. The list of agents is `src/agents.ts`:
   a new agent is one entry there.
 - **The icon.** `assets/icon.svg` is the one source. `npm run icons` makes the `.png`, `.icns`

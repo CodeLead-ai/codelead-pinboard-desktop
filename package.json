@@ -13,6 +13,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "npm run typecheck && npm run build && vitest run",
     "pack": "node scripts/build.mjs && node scripts/pack.mjs",
+    "release:mac": "node scripts/build.mjs && node scripts/release-mac.mjs",
     "icons": "node scripts/icons.mjs"
   },
   "dependencies": {
