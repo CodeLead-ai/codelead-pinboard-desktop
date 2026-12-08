@@ -53,7 +53,9 @@ const made = await packager({
   out: process.env.PINBOARD_PACK_OUT || path.join(root, "out"),
   platform: process.platform,
   arch,
-  ...(process.platform === "darwin" && signIdentity ? { osxSign: { identity: signIdentity } } : {}),
+  // The entitlements are the app's own short list (assets/entitlements.mac.plist), not the signing tool's default one, which
+  // also asks for the camera, the microphone, the location and more: the app uses none of them.
+  ...(process.platform === "darwin" && signIdentity ? { osxSign: { identity: signIdentity, optionsForFile: () => ({ hardenedRuntime: true, entitlements: path.join(root, "assets", "entitlements.mac.plist") }) } } : {}),
   ...(process.platform === "darwin" && signIdentity && notaryProfile ? { osxNotarize: { keychainProfile: notaryProfile } } : {}),
   electronVersion,
   name: manifest.productName,
