@@ -275,7 +275,7 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
 - **The agents' words** are all in `src/agentWords.ts`. The list of agents is `src/agents.ts`:
   a new agent is one entry there.
 - **The icon.** `assets/icon.svg` is the one source. `npm run icons` makes the `.png`, `.icns`
-  and `.ico` from it. Three candidates are in `assets/icon-candidates/`; the icon is `b` for now.
+  and `.ico` from it. Three candidates are in `assets/icon-candidates/`; the icon is `a`.
 - **The Pinboard package** is pinned to one commit in `package.json`. To move to a newer one:
   change the commit there, run `npm install`, then `npm test`.
 
