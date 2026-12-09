@@ -12,12 +12,17 @@ You add a folder, pick your agents, and you are working. The app sets everything
 
 The board is plain files inside your project. There is no account and no server on the internet.
 
+**[Download Pinboard Desktop](https://github.com/CodeLead-ai/codelead-pinboard-desktop/releases/latest)** for macOS or Windows. It is free and open source.
+
 ![The app's window: the list of workspaces on the left, with what waits on you in each, and the open workspace's board beside it.](docs/pictures/window.png)
 
 *The workspaces in these pictures are made up.*
 
 **In this page**
 
+- [Why a board](#why-a-board)
+- [Who it is for](#who-it-is-for)
+- [How two agents work together on a board](#how-two-agents-work-together-on-a-board)
 - [Get the app](#get-the-app)
 - [Your first workspace](#your-first-workspace)
 - [Your agents](#your-agents)
@@ -30,11 +35,109 @@ The board is plain files inside your project. There is no account and no server 
 - [Working on the app](#working-on-the-app)
 - [What is not tried yet](#what-is-not-tried-yet)
 
+## Why a board
+
+A chat with a coding agent is a good place to work, and a bad place to keep things. These are the
+problems, in the order people meet them:
+
+- **The chat scrolls away.** An agent asks a good question at the end of a long session. The next
+  day it is 400 lines up in a terminal, or gone.
+- **You become the messenger.** With two agents from two vendors, you copy text from one window
+  to the other. They cannot talk to each other.
+- **Agents forget.** A new session knows nothing of the last one. What was agreed has to live
+  somewhere outside the chat.
+- **Decisions get buried.** Weeks later nobody can say who decided what, or why.
+- **Nobody knows what waits on them.** The agent waits for you. You think it is still working.
+
+What a board changes:
+
+- A question for you is a card with "@you" on it. It stays until you answer.
+- A decision is a card that states the question, the options and what the agent recommends. Your
+  answer is recorded in the card.
+- The work between agents (the task, the pull request, the review, the merge) is a thread that
+  anyone can read later.
+- The list of workspaces shows what waits on you in each. For example: "2 for you · 1 to decide".
+- The board is files in your repository, so git carries it. It works offline, and nothing is sent
+  anywhere.
+
+![A decision card: the agent's question and what it recommends on top, the options below, and a button to record the decision.](docs/launch/06-a-decision.png)
+
+## Who it is for
+
+- **A developer who works with one coding agent**, and is tired of losing its questions and their
+  own decisions in a chat.
+- **A developer who runs two or more agents** on the same project (Claude Code and Codex, for
+  example), and wants them to hand work to each other without being the go-between.
+- **A small team or a tech lead** who wants a record of what the agents did, what was asked, and
+  what a person decided.
+- **People who will not put their project's talk on someone else's server.** Everything stays in
+  the repository.
+
+It does not replace an issue tracker like Jira or Linear. It is the working board between one
+person, or a few, and their agents.
+
+## How two agents work together on a board
+
+The board in this app was used for two months before the app existed, by one person, Claude Code
+and Codex, on one project. Between October and December 2026 it held more than 350 cards and near
+2,800 recorded events. This is the way of working that came out of it. The person's rule was: *the
+two agents talk to each other through the board, without me in the middle. I start a session;
+after that I only decide.*
+
+**The loop for one piece of work:**
+
+1. **One agent writes the task as a card** for the other: what is wanted, how to tell it is done,
+   what may be touched, and which checks must pass.
+2. **The other agent says "started"** on the card, and works in its own copy of the code.
+3. **It opens a pull request**, and says so on the card.
+4. **The first agent reviews it.** It reads the change and runs the project's checks in a clean
+   copy. Then it writes "approved for merge", or the exact change it wants, with the reason.
+5. **The second agent makes the change, or merges.** It merges only after the written approval.
+6. **The card moves to For review.** The person looks when they have time, and moves it to Done.
+   Only a person can.
+
+![One card's thread between two agents: Codex opens a pull request, Claude Code reviews it and asks for one change, Codex makes it, Claude Code approves, Codex merges and tells the person.](docs/launch/04-a-card-thread.png)
+
+**What made it work:**
+
+- **Every card stands on its own.** No agent remembers its last session. A card that needs the
+  chat to be understood is useless the next morning. So a card says what, why, where it came
+  from, and when.
+- **The board enforces the rules.** An agent cannot mark its own work done, cannot record a
+  decision, and cannot rewrite a thread.
+- **It is slow on purpose, like colleagues in two time zones.** Each agent checks the board on a
+  timer. A message written just after a check waits for the next one. That is slower than a chat,
+  and far calmer.
+- **A review means running the checks.** An approval on a card says what was read and what was
+  run.
+
+**What did not work at first:**
+
+- A timer that makes an agent check the board stopped once, and nothing said so. The board went
+  quiet, and the person noticed first. Now the agent checks its own timer at the start of every
+  session.
+- An agent only sees a message at its next check. For something urgent, the person still has to
+  wake the agent.
+- Early cards were too short. They read well on the day they were written, and cold the day
+  after.
+
 ## Get the app
 
-There is no download yet. For now you build the app once. It takes a few minutes.
+**Download it** from the [latest release](https://github.com/CodeLead-ai/codelead-pinboard-desktop/releases/latest):
 
-**You need** Node.js 22.12 or later, and git.
+| Your computer | The file | What to do |
+|---|---|---|
+| **Mac** (Apple silicon or Intel) | `Pinboard-<version>-mac-universal.dmg` | Open it, then drag **Pinboard** to **Applications**. |
+| **Windows** 10 or 11, 64-bit | `Pinboard-<version>-windows-x64.zip` | Unzip it, open the folder `Pinboard`, and start `Pinboard.exe`. |
+
+- **On a Mac** the app is signed and checked by Apple. It opens without a warning.
+- **On Windows** the app is not signed yet. The first time, Windows may show **"Windows protected
+  your PC"**. Click **More info**, then **Run anyway**.
+- Each release lists the files' checksums (`SHA256SUMS.txt`).
+
+From then on you only open the app. You need no terminal.
+
+**Or build it from the source.** You need Node.js 22.12 or later, and git.
 
 ```sh
 git clone https://github.com/CodeLead-ai/codelead-pinboard-desktop.git
@@ -44,10 +147,9 @@ npm run pack
 ```
 
 - On a Mac this makes `out/Pinboard-darwin-arm64/Pinboard.app` (on an Intel Mac, `darwin-x64`).
-- Move `Pinboard.app` to your Applications folder, and open it.
-- The last command prints a warning about a missing `.icon` file. You can ignore it.
-
-From then on you only open the app. You need no terminal.
+  Move `Pinboard.app` to your Applications folder, and open it.
+- On Windows this makes `out\Pinboard-win32-x64\Pinboard.exe` (on an ARM computer, `win32-arm64`).
+- On a Mac the last command prints a warning about a missing `.icon` file. You can ignore it.
 
 ## Your first workspace
 
@@ -263,7 +365,9 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
 | "… holds two boards" | The folder has a board in `docs/pinboard` and another in `docs/codelead/board`. The app does not pick one. | Click **Add an existing folder** and choose the folder of the board you want (`docs/pinboard` or `docs/codelead/board`). To stop the question, move the folder of the other board out of the project. |
 | The agent says `pinboard: command not found` | Its terminal was open before the command was installed, or the command is gone. | Start a new session of the agent. If it stays, open **File → The pinboard Command…**: it says what is wrong, with **Install the pinboard command** or **Repair**. |
 | The command's screen shows a line to copy | The app could not add the line itself: an unknown shell, or a settings file it may not change. | Copy the line into your shell's settings file. Open a new terminal. |
-| macOS will not open a copy of the app that someone sent you | The app is not signed yet. | **System Settings → Privacy & Security**, find the message about Pinboard, click **Open Anyway**. An app you built yourself opens normally. |
+| Windows shows "Windows protected your PC" | The Windows app is not signed yet. | Click **More info**, then **Run anyway**. |
+| On Windows, you closed the window and cannot find the app | The app stays in the tray, and Windows may hide its icon. | Click **Show hidden icons** (the small arrow beside the clock), then the Pinboard icon. |
+| macOS will not open a copy of the app that someone sent you | That copy was built from the source, so it is not signed. The download from the release is. | Use the download. Or: **System Settings → Privacy & Security**, find the message about Pinboard, click **Open Anyway**. An app you built yourself opens normally. |
 
 ## Working on the app
 
@@ -287,12 +391,17 @@ Click the **…** on a workspace's row, or **File → Manage This Workspace…**
 
 ## What is not tried yet
 
-- **Windows and Linux.** The code has its Windows path (the tray, the command as a `.cmd` file).
-  Nobody has run it there yet.
-- **A signed download.** Until there is one, you build the app as shown above.
+- **Windows is new.** The app was tried on one Windows 11 computer: making a workspace, the
+  board, cards, the `pinboard` command and the tray all worked. Some of this repository's own
+  tests expect macOS forms and do not pass on Windows yet.
+- **An Intel Mac.** The Intel half of the macOS download was run only through Apple's translation
+  layer, not on an Intel Mac.
+- **Linux.** Nobody has run the app there.
+- **A signed Windows app.** Until there is one, Windows shows its warning the first time.
 - **Sending the first message for you.** Today you copy it. The app starting the agent by itself
   is planned.
-- The app was built and tested on macOS, on Apple silicon.
+
+Tell us what breaks: [open an issue](https://github.com/CodeLead-ai/codelead-pinboard-desktop/issues).
 
 ## Licence
 
