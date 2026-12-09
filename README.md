@@ -47,9 +47,15 @@ They are not interchangeable, either. One agent is better at one kind of work, a
 another, so a project may need both. That only holds together if everyone coordinates in one
 place.
 
-But most of us work with agents the way nobody works with colleagues: through a chat window. One
-conversation per agent, per session. For a small task that is fine. On a large project it stops
-working, and it gets worse when the work spans several codebases:
+But most of us work with agents the way nobody works with colleagues: through a chat window, and
+nothing else.
+
+People chat with colleagues all day. But chat is never the whole job. We also meet, write
+documents, send email, and keep tasks and decisions somewhere they stay. With agents, the chat is
+often all there is. One conversation per agent, per session.
+
+For a small task that is fine. On a large project it stops working, and it gets worse when the
+work spans several codebases:
 
 - **Conversations pile up.** Several chats, in several windows, about the same work. Where was
   that said?
