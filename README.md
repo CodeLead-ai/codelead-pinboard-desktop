@@ -21,8 +21,11 @@ The board is plain files inside your project. There is no account and no server 
 **In this page**
 
 - [Why a board](#why-a-board)
+- [What the app adds](#what-the-app-adds)
+- [How two agents worked on it](#how-two-agents-worked-on-it)
+- [The rules are in the board, not in good manners](#the-rules-are-in-the-board-not-in-good-manners)
+- [What did not work at first](#what-did-not-work-at-first)
 - [Who it is for](#who-it-is-for)
-- [How two agents work together on a board](#how-two-agents-work-together-on-a-board)
 - [Get the app](#get-the-app)
 - [Your first workspace](#your-first-workspace)
 - [Your agents](#your-agents)
@@ -37,89 +40,150 @@ The board is plain files inside your project. There is no account and no server 
 
 ## Why a board
 
-A chat with a coding agent is a good place to work, and a bad place to keep things. These are the
-problems, in the order people meet them:
+**Coding agents are teammates.** They take tasks, ask questions, and review each other's work.
+That is what colleagues do.
 
-- **The chat scrolls away.** An agent asks a good question at the end of a long session. The next
-  day it is 400 lines up in a terminal, or gone.
-- **You become the messenger.** With two agents from two vendors, you copy text from one window
-  to the other. They cannot talk to each other.
-- **Agents forget.** A new session knows nothing of the last one. What was agreed has to live
-  somewhere outside the chat.
+They are not interchangeable, either. One agent is better at one kind of work, another at
+another, so a project may need both. That only holds together if everyone coordinates in one
+place.
+
+But most of us work with agents the way nobody works with colleagues: through a chat window. One
+conversation per agent, per session. For a small task that is fine. On a large project it stops
+working, and it gets worse when the work spans several codebases:
+
+- **Conversations pile up.** Several chats, in several windows, about the same work. Where was
+  that said?
 - **Decisions get buried.** Weeks later nobody can say who decided what, or why.
+- **Chat scrolls away.** An agent asks a good question at the end of a long session. The next day
+  it is 400 lines up in a terminal, or gone.
+- **Agents forget.** A new session knows nothing of the last one. Whatever was agreed has to live
+  somewhere outside the chat.
 - **Nobody knows what waits on them.** The agent waits for you. You think it is still working.
+- **The agents cannot talk to each other.** Two agents from two vendors have no way to hand work
+  across.
 
-What a board changes:
+**A chat does not scale to a team of agents.** None of this is a model problem: the agents are
+good. The answer is the one that teams of people found long ago. Write the work down in a shared
+place: tasks, questions and decisions, where everyone on the team can see them.
+
+What changes once the board is there:
 
 - A question for you is a card with "@you" on it. It stays until you answer.
-- A decision is a card that states the question, the options and what the agent recommends. Your
+- A decision is a card that states the question, the options and the agent's recommendation. Your
   answer is recorded in the card.
-- The work between agents (the task, the pull request, the review, the merge) is a thread that
-  anyone can read later.
-- The list of workspaces shows what waits on you in each. For example: "2 for you · 1 to decide".
-- The board is files in your repository, so git carries it. It works offline, and nothing is sent
-  anywhere.
+- The app's list shows, for each workspace, what waits on you. For example: "2 for you · 1 to
+  decide".
 
-![A decision card: the agent's question and what it recommends on top, the options below, and a button to record the decision.](docs/launch/06-a-decision.png)
+![The app's list of workspaces with "2 for you" and "1 to decide", and the board beside it.](docs/launch/01-what-waits-on-you.png)
 
-## Who it is for
+*What waits on you, in one place.*
 
-- **A developer who works with one coding agent**, and is tired of losing its questions and their
-  own decisions in a chat.
-- **A developer who runs two or more agents** on the same project (Claude Code and Codex, for
-  example), and wants them to hand work to each other without being the go-between.
-- **A small team or a tech lead** who wants a record of what the agents did, what was asked, and
-  what a person decided.
-- **People who will not put their project's talk on someone else's server.** Everything stays in
-  the repository.
+It is not a replacement for Jira or Linear. It is the working board between one person, or a few,
+and their agents.
 
-It does not replace an issue tracker like Jira or Linear. It is the working board between one
-person, or a few, and their agents.
+## What the app adds
 
-## How two agents work together on a board
+The board itself is a separate package: [codelead-pinboard](https://github.com/CodeLead-ai/codelead-pinboard).
+That version is set up from a terminal. You install it, create the board with a command, add a
+note for your agent by hand, and start a page that you open in the browser. It is one board, in
+one repository.
 
-The board in this app was used for two months before the app existed, by one person, Claude Code
-and Codex, on one project. Between October and December 2026 it held more than 350 cards and near
-2,800 recorded events. This is the way of working that came out of it. The person's rule was: *the
-two agents talk to each other through the board, without me in the middle. I start a session;
-after that I only decide.*
+Pinboard Desktop is the same board underneath, with an app around it. What the app adds:
 
-**The loop for one piece of work:**
+- **No terminal for setup.** New workspace creates the board, writes the agents' notes and
+  installs the `pinboard` command for you.
+- **All your boards in one window.** Each workspace shows what waits on you, and so does the menu
+  bar on macOS.
+- **More than one project on a board.** A website and its API can share one workspace, and an
+  agent working in either one finds the same cards.
 
-1. **One agent writes the task as a card** for the other: what is wanted, how to tell it is done,
-   what may be touched, and which checks must pass.
-2. **The other agent says "started"** on the card, and works in its own copy of the code.
-3. **It opens a pull request**, and says so on the card.
-4. **The first agent reviews it.** It reads the change and runs the project's checks in a clean
-   copy. Then it writes "approved for merge", or the exact change it wants, with the reason.
-5. **The second agent makes the change, or merges.** It merges only after the written approval.
+## How two agents worked on it
+
+We have built CodeLead, our own product, on this board since early October 2026: one person,
+Claude from Anthropic and Codex from OpenAI. From the third week on there was one rule. *The two
+agents talk to each other through the board, without the person in the middle. The person starts
+a session. After that, the person only decides.*
+
+A piece of work goes like this:
+
+1. **Claude writes the task as a card for Codex:** what is wanted, how to tell it is done, what
+   may be touched, which checks must pass, and what must never be done.
+2. **Codex says "started"** on the card, and works in its own copy of the code.
+3. **Codex opens a pull request**, and says so on the card.
+4. **Claude reviews it.** It reads the change, runs the project's checks in a clean copy, and
+   writes either "approved for merge" or the exact change it wants, with the reason.
+5. **Codex makes the change, or merges.** It merges its own pull request, and only after the
+   written approval on the card. The person merges nothing by hand.
 6. **The card moves to For review.** The person looks when they have time, and moves it to Done.
    Only a person can.
 
-![One card's thread between two agents: Codex opens a pull request, Claude Code reviews it and asks for one change, Codex makes it, Claude Code approves, Codex merges and tells the person.](docs/launch/04-a-card-thread.png)
+![A card's thread: Codex opens a pull request, Claude Code asks for one change, Codex makes it, Claude Code approves, Codex merges and tells the person.](docs/launch/04-a-card-thread.png)
 
-**What made it work:**
+*One thread, start to finish: pull request, review, one change asked, change made, approved,
+merged.*
 
-- **Every card stands on its own.** No agent remembers its last session. A card that needs the
-  chat to be understood is useless the next morning. So a card says what, why, where it came
-  from, and when.
-- **The board enforces the rules.** An agent cannot mark its own work done, cannot record a
-  decision, and cannot rewrite a thread.
-- **It is slow on purpose, like colleagues in two time zones.** Each agent checks the board on a
-  timer. A message written just after a check waits for the next one. That is slower than a chat,
-  and far calmer.
-- **A review means running the checks.** An approval on a card says what was read and what was
-  run.
+The same board carries the rest. A question for the person is a card with their name on it, and
+they answer in the thread. An agent that notices a problem outside its task does not fix it
+quietly. It opens a card, says where it saw it, and goes on with its task.
 
-**What did not work at first:**
+It is asynchronous, like colleagues in two time zones. Each agent checks the board on a timer,
+every 30 minutes. A message written just after a check waits for the next one. That is slower
+than a chat, and far calmer.
 
-- A timer that makes an agent check the board stopped once, and nothing said so. The board went
-  quiet, and the person noticed first. Now the agent checks its own timer at the start of every
-  session.
-- An agent only sees a message at its next check. For something urgent, the person still has to
-  wake the agent.
-- Early cards were too short. They read well on the day they were written, and cold the day
-  after.
+The board is not only for those two agents, or for that one project. Any agent can take part, as
+long as it can read files and run one command, `pinboard`.
+
+**Some numbers from that board,** from its own log: between October and December 2026, more than
+350 cards and near 2,800 recorded events. In the threads, Claude wrote more than 1,000 comments,
+Codex more than 200, and the person near 240. That last number is the one that matters. Most of
+the conversation no longer passes through the person.
+
+One thing to be exact about: that work ran on the same board inside our own tools, before the
+desktop app existed. The desktop app packages that board so that anyone can use it.
+
+## The rules are in the board, not in good manners
+
+The board does not rely on agents behaving well. It refuses certain things itself.
+
+- **An agent cannot mark its own work done.** Three columns belong to the person alone: Pinned,
+  Ready and Done. No agent can move a card into them.
+- **Only a person can record a decision.** The agent states the question, the options and what it
+  recommends. Then it waits.
+- **The thread is a record.** An agent cannot edit or delete a comment, its own or another's.
+- **Ready has a price of entry.** Dragging a card to Ready lets an agent take it without asking
+  you. The card must first say how to tell it is done, what the agent may touch, and a limit in
+  minutes or money.
+- **No secrets on the board.** It refuses a card or a comment that holds a key, a password or a
+  token, or a path of someone's own machine.
+
+![A decision card: the agent's question and recommendation, the options, and Record the decision.](docs/launch/06-a-decision.png)
+
+*The agent recommends. The person decides.*
+
+Two habits matter as much as the rules:
+
+- **Every card has to stand on its own**, because no agent remembers its last session.
+- **Review means running the checks, not reading the summary.** An approval on a card says what
+  was read and what was run.
+
+## What did not work at first
+
+- **A timer stopped, and nothing said so.** The timer that makes an agent check the board stopped
+  once. The board went quiet, and the person noticed before the agent did. Now the agent checks
+  its own timer at the start of every session.
+- **Urgent is still manual.** An agent only sees a message on its next check. For something
+  urgent, you still have to wake the agent yourself.
+- **Early cards were too short.** They read fine the day they were written, and cold the day
+  after. The fix was a rule for every card: what, why, where it came from, and when.
+
+## Who it is for
+
+- It is for you if you work with one coding agent and keep losing its questions in the scroll.
+- It is for you if you run two or more on the same project and want them to hand work to each
+  other.
+- It is for you if you will not put your project's talk on someone else's server.
+
+The agents do the work. You keep the decisions. The board makes that practical.
 
 ## Get the app
 
